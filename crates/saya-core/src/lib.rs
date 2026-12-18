@@ -17,7 +17,7 @@ pub use bridges::{FALLBACK_OBFS4_BRIDGES, FALLBACK_SNOWFLAKE_BRIDGES, LOCAL_PROX
 pub use bypass::{
     chromium_bypass, firefox_bypass, wininet_bypass, BYPASS_LOCAL_PATTERNS, BYPASS_RU_PATTERNS,
 };
-pub use constants::{APP_ID, APP_NAME, APP_VERSION};
+pub use constants::{country_name, APP_ID, APP_NAME, APP_VERSION, COUNTRY_RU};
 pub use error::CoreError;
 pub use events::{DaemonEvent, DaemonState, InboundKind, InboundPorts, LogLevel};
 pub use mirrors::{

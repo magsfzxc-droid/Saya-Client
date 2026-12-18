@@ -145,16 +145,22 @@ mod tests {
 
     #[test]
     fn local_port_is_open_sees_listener() {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        assert!(local_port_is_open(
-            port,
-            std::time::Duration::from_millis(300)
-        ));
-        drop(listener);
-        assert!(!local_port_is_open(
-            port,
-            std::time::Duration::from_millis(100)
-        ));
+        // Retry: other tests in the workspace bind ephemeral ports in
+        // parallel, so a port freed here may be grabbed again immediately.
+        let mut closed = None;
+        for _ in 0..50 {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            assert!(local_port_is_open(
+                port,
+                std::time::Duration::from_millis(300)
+            ));
+            drop(listener);
+            if !local_port_is_open(port, std::time::Duration::from_millis(100)) {
+                closed = Some(port);
+                break;
+            }
+        }
+        assert!(closed.is_some(), "could not observe a closed port");
     }
 }

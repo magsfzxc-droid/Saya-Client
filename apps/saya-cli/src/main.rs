@@ -1,11 +1,973 @@
-//! Saya Client CLI entry point.
+//! Saya Client command-line interface.
 //!
-//! Commands are implemented in milestone M1; this scaffold only reports the
-//! build metadata so the workspace can be compiled and tested.
+//! Subcommands mirror the reference «Воля» console mode: `connect`, `status`,
+//! `disconnect`, `doctor` (self-check) and `restore-proxy`.
 
-use saya_core::{APP_NAME, APP_VERSION};
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-fn main() {
-    println!("{APP_NAME} {APP_VERSION}");
-    println!("CLI scaffold ready: commands will be added in M1.");
+use clap::{Parser, Subcommand};
+use saya_core::{
+    country_name, AppPaths, DaemonEvent, DaemonState, LogLevel, Settings, TorMode, APP_NAME,
+    APP_VERSION,
+};
+use saya_net::{allocate_ports, local_port_is_open, TorPorts};
+use saya_platform::{
+    enable_system_proxy, get_current, has_backup, is_supported, process_alive, restore_stale_proxy,
+    restore_system_proxy,
+};
+use saya_tor::{
+    cleanup_stale_processes, fresh_bridges_age, load_tor_pid, normalize_bridge_lines,
+    resolve_install, TorManager,
+};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "saya",
+    version,
+    about = "Saya Client — клиент для обхода блокировок на базе Tor"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Подключить Tor и выбранный режим работы
+    Connect(ConnectArgs),
+    /// Показать текущее состояние без запуска Tor
+    Status,
+    /// Остановить зависшие процессы Tor и восстановить системный прокси
+    Disconnect,
+    /// Выполнить самопроверку окружения
+    Doctor,
+    /// Восстановить настройки системного прокси из резервной копии
+    RestoreProxy,
+}
+
+#[derive(clap::Args, Debug)]
+struct ConnectArgs {
+    /// Способ подключения Tor (по умолчанию из настроек)
+    #[arg(long = "tor-mode", value_parser = parse_tor_mode_cli)]
+    tor_mode: Option<TorMode>,
+    /// Сколько секунд ждать подключения (по умолчанию 300)
+    #[arg(long, default_value_t = 300)]
+    timeout: u64,
+    /// Автоматически отключиться через N секунд после подключения
+    #[arg(long)]
+    duration: Option<u64>,
+    /// Не менять системный прокси Windows
+    #[arg(long = "no-system-proxy")]
+    no_system_proxy: bool,
+    /// Показывать технические сообщения Tor
+    #[arg(long, short)]
+    verbose: bool,
+}
+
+/// Parse a CLI Tor mode (the service-only `fresh` mode is not accepted).
+fn parse_tor_mode_cli(value: &str) -> Result<TorMode, String> {
+    match value {
+        "auto" => Ok(TorMode::Auto),
+        "obfs4" => Ok(TorMode::Obfs4),
+        "snowflake" => Ok(TorMode::Snowflake),
+        "direct" => Ok(TorMode::Direct),
+        "custom" => Ok(TorMode::Custom),
+        other => Err(format!(
+            "неизвестный режим «{other}» (допустимы auto, obfs4, snowflake, direct, custom)"
+        )),
+    }
+}
+
+fn state_ru(state: DaemonState) -> &'static str {
+    match state {
+        DaemonState::Preparing => "Подготовка",
+        DaemonState::Connecting => "Подключение",
+        DaemonState::Connected => "Подключено",
+        DaemonState::Disconnecting => "Отключение",
+        DaemonState::Idle => "Отключено",
+        DaemonState::Error => "Ошибка",
+    }
+}
+
+fn level_ru(level: LogLevel) -> &'static str {
+    match level {
+        LogLevel::Error => "ошибка",
+        LogLevel::Warn => "вним",
+        LogLevel::Info => "инфо",
+        LogLevel::Ok => "ок",
+        LogLevel::Debug => "отладка",
+        LogLevel::Trace => "trace",
+    }
+}
+
+fn country_ru(code: &str) -> Option<&'static str> {
+    country_name(code)
+}
+
+fn open_txt(open: bool) -> &'static str {
+    if open {
+        "открыт"
+    } else {
+        "закрыт"
+    }
+}
+
+/// Whether a progress percentage should be printed (`0`, `100` or a ≥10 step).
+fn should_emit_progress(percent: i32, last: i32) -> bool {
+    percent == 0 || percent == 100 || (percent - last).abs() >= 10
+}
+
+fn format_progress_line(percent: i32, detail: &str) -> String {
+    format!("  … {percent:>3}%  {detail}")
+}
+
+/// Format the exit-IP line.
+fn format_ip_line(
+    ip: &str,
+    is_tor: Option<bool>,
+    country: Option<&str>,
+    country_name: Option<&str>,
+    city: Option<&str>,
+) -> String {
+    let cc = country.unwrap_or_default().to_uppercase();
+    let name = country_name
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| country_ru(&cc).map(str::to_owned))
+        .unwrap_or_else(|| cc.clone());
+    let city = city.unwrap_or_default();
+    let tor_txt = match is_tor {
+        Some(true) => "да",
+        None => "нет данных",
+        Some(false) => "нет",
+    };
+    format!("[ip] Выходной IP: {ip} | {name} {city} | Tor: {tor_txt}")
+}
+
+/// Validate `custom` mode bridges before connecting.
+fn check_custom_mode(bridges: &str) -> Result<(), String> {
+    match normalize_bridge_lines(bridges) {
+        Ok(lines) if !lines.is_empty() => Ok(()),
+        Ok(_) => Err(
+            "Режим custom: в настройках нет мостов. Добавьте их через GUI или отредактируйте \
+             settings.json."
+                .to_owned(),
+        ),
+        Err(err) => Err(format!("Ошибка в списке мостов: {err}")),
+    }
+}
+
+fn effective_timeout(timeout: u64) -> u64 {
+    timeout.max(30)
+}
+
+// ------------------------------------------------------------------- connect
+
+struct ConnectCtx {
+    proxy_on: bool,
+    connected_once: bool,
+    connected_at: Instant,
+    disconnect_sent: bool,
+    exit_code: i32,
+    last_pct: i32,
+    use_system_proxy: bool,
+    verbose: bool,
+    paths: AppPaths,
+}
+
+#[derive(PartialEq, Eq)]
+enum Action {
+    Continue,
+    Break,
+}
+
+fn restore_proxy(ctx: &mut ConnectCtx) {
+    if ctx.proxy_on && is_supported() {
+        if restore_system_proxy(&ctx.paths.proxy_backup_file()) {
+            println!("[инфо] Настройки системного прокси восстановлены.");
+        } else {
+            println!("[вним] Не удалось восстановить прокси.");
+        }
+        ctx.proxy_on = false;
+    }
+}
+
+fn handle_event(event: &DaemonEvent, ctx: &mut ConnectCtx, manager: &TorManager) -> Action {
+    match event {
+        DaemonEvent::Log { level, text, .. } => {
+            if *level == LogLevel::Debug && !ctx.verbose {
+                return Action::Continue;
+            }
+            println!("[{}] {text}", level_ru(*level));
+        }
+        DaemonEvent::Progress { percent, detail } => {
+            let pct = i32::from(*percent);
+            if should_emit_progress(pct, ctx.last_pct) {
+                ctx.last_pct = pct;
+                println!("{}", format_progress_line(pct, detail));
+            }
+        }
+        DaemonEvent::ExitIp {
+            ip,
+            is_tor,
+            country,
+            country_name,
+            city,
+            error,
+            ..
+        } => match ip {
+            Some(ip) => println!(
+                "{}",
+                format_ip_line(
+                    ip,
+                    *is_tor,
+                    country.as_deref(),
+                    country_name.as_deref(),
+                    city.as_deref()
+                )
+            ),
+            None => println!(
+                "[вним] Не удалось проверить IP: {}",
+                error.clone().unwrap_or_default()
+            ),
+        },
+        DaemonEvent::StateChanged {
+            state,
+            message,
+            hints,
+        } => {
+            let text = if message.is_empty() {
+                state.as_str()
+            } else {
+                message.as_str()
+            };
+            println!("[{}] {text}", state_ru(*state));
+            if *state != DaemonState::Connected {
+                restore_proxy(ctx);
+            }
+            match state {
+                DaemonState::Connected => {
+                    ctx.connected_once = true;
+                    ctx.connected_at = Instant::now();
+                    if let Some(ports) = manager.ports() {
+                        println!(
+                            "  SOCKS5: 127.0.0.1:{}   HTTP: 127.0.0.1:{}",
+                            ports.socks, ports.http
+                        );
+                        if ctx.use_system_proxy {
+                            match enable_system_proxy(
+                                ports.http,
+                                ports.socks,
+                                &ctx.paths.proxy_backup_file(),
+                                None,
+                            ) {
+                                Ok(_) => {
+                                    ctx.proxy_on = true;
+                                    println!(
+                                        "[ок] Системный прокси Windows включён (российские сайты \
+                                         идут напрямую, в обход Tor)."
+                                    );
+                                }
+                                Err(err) => {
+                                    println!("[вним] Не удалось включить системный прокси: {err}")
+                                }
+                            }
+                        }
+                    }
+                }
+                DaemonState::Error => {
+                    for hint in hints {
+                        println!("  - {hint}");
+                    }
+                    ctx.exit_code = 1;
+                    manager.shutdown(Duration::from_secs(8));
+                    return Action::Break;
+                }
+                DaemonState::Idle => {
+                    if ctx.disconnect_sent || ctx.connected_once {
+                        if ctx.connected_once {
+                            ctx.exit_code = 0;
+                        }
+                        return Action::Break;
+                    }
+                    // Unexpected idle before connecting is an error.
+                    ctx.exit_code = 1;
+                    return Action::Break;
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    Action::Continue
+}
+
+fn run_connect(paths: &AppPaths, mut settings: Settings, args: &ConnectArgs) -> i32 {
+    if let Some(mode) = args.tor_mode {
+        settings.tor_mode = mode;
+        settings.sanitize();
+    }
+    let mode = settings.tor_mode;
+    if mode == TorMode::Custom {
+        if let Err(message) = check_custom_mode(&settings.custom_bridges) {
+            println!("{message}");
+            return 2;
+        }
+    }
+
+    if is_supported()
+        && has_backup(&paths.proxy_backup_file())
+        && restore_stale_proxy(&paths.proxy_backup_file())
+    {
+        println!("[инфо] Восстановлены настройки системного прокси после прошлого запуска.");
+    }
+
+    let use_system_proxy = settings.system_proxy && is_supported() && !args.no_system_proxy;
+    let (tx, rx) = mpsc::channel::<DaemonEvent>();
+    let sink: saya_tor::EventSink = Arc::new(move |event| {
+        let _ = tx.send(event);
+    });
+    let manager = TorManager::new(paths.clone(), settings.clone(), sink, None, false);
+
+    let interrupted = Arc::new(AtomicBool::new(false));
+    {
+        let flag = Arc::clone(&interrupted);
+        let _ = ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst));
+    }
+
+    println!(
+        "{APP_NAME} {APP_VERSION}: подключаюсь (режим {})…",
+        mode.as_str()
+    );
+
+    let mut ctx = ConnectCtx {
+        proxy_on: false,
+        connected_once: false,
+        connected_at: Instant::now(),
+        disconnect_sent: false,
+        exit_code: 1,
+        last_pct: -100,
+        use_system_proxy,
+        verbose: args.verbose,
+        paths: paths.clone(),
+    };
+
+    let start = Instant::now();
+    let timeout = effective_timeout(args.timeout);
+    manager.connect(Some(mode));
+
+    let mut interrupted_flag = false;
+    loop {
+        if interrupted.load(Ordering::SeqCst) {
+            interrupted_flag = true;
+            break;
+        }
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(event) => {
+                if handle_event(&event, &mut ctx, &manager) == Action::Break {
+                    break;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+
+        if ctx.connected_once && !ctx.disconnect_sent {
+            if let Some(duration) = args.duration {
+                if Instant::now().duration_since(ctx.connected_at) >= Duration::from_secs(duration)
+                {
+                    ctx.disconnect_sent = true;
+                    println!("Отключение…");
+                    manager.disconnect();
+                }
+            }
+        }
+        if !ctx.connected_once
+            && !ctx.disconnect_sent
+            && Instant::now().duration_since(start) > Duration::from_secs(timeout)
+        {
+            println!("[ошибка] Превышено время ожидания подключения.");
+            ctx.disconnect_sent = true;
+            manager.disconnect();
+        }
+    }
+
+    if interrupted_flag {
+        println!();
+        println!("Остановка по Ctrl+C…");
+        ctx.disconnect_sent = true;
+        manager.disconnect();
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(300)) {
+                Ok(event) => {
+                    if handle_event(&event, &mut ctx, &manager) == Action::Break {
+                        break;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    }
+
+    restore_proxy(&mut ctx);
+    manager.shutdown(Duration::from_secs(8));
+    if let Ok(current) = Settings::load(&paths.settings_file()) {
+        let _ = current.save(&paths.settings_file());
+    }
+
+    if interrupted_flag && ctx.connected_once {
+        ctx.exit_code = 0;
+    }
+    ctx.exit_code
+}
+
+// -------------------------------------------------------------------- status
+
+struct StatusInfo {
+    home: String,
+    work_mode: String,
+    tor_mode: String,
+    upstream: String,
+    system_proxy_setting: bool,
+    tor_pid: Option<u32>,
+    tor_alive: bool,
+    socks_port: u16,
+    http_port: u16,
+    control_port: u16,
+    socks_open: bool,
+    http_open: bool,
+    control_open: bool,
+    fresh_age_secs: Option<f64>,
+    proxy_backup: bool,
+    proxy_current: Option<bool>,
+    proxy_supported: bool,
+}
+
+fn format_status_report(info: &StatusInfo) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("{APP_NAME} {APP_VERSION} — состояние\n"));
+    out.push_str(&format!("Каталог данных: {}\n", info.home));
+    out.push_str(&format!("Режим работы: {}\n", info.work_mode));
+    out.push_str(&format!("Способ подключения Tor: {}\n", info.tor_mode));
+    out.push_str(&format!(
+        "Вышестоящий прокси: {}\n",
+        if info.upstream.is_empty() {
+            "не задан"
+        } else {
+            &info.upstream
+        }
+    ));
+    out.push_str(&format!(
+        "Системный прокси (настройка): {}\n",
+        if info.system_proxy_setting {
+            "включён"
+        } else {
+            "выключен"
+        }
+    ));
+    match (info.tor_pid, info.tor_alive) {
+        (Some(pid), true) => out.push_str(&format!("Tor: запущен (PID {pid})\n")),
+        (Some(pid), false) => {
+            out.push_str(&format!("Tor: не запущен (осталась запись PID {pid})\n"))
+        }
+        (None, _) => out.push_str("Tor: не запущен\n"),
+    }
+    out.push_str(&format!(
+        "  SOCKS5 127.0.0.1:{}: {}\n",
+        info.socks_port,
+        open_txt(info.socks_open)
+    ));
+    out.push_str(&format!(
+        "  HTTP 127.0.0.1:{}: {}\n",
+        info.http_port,
+        open_txt(info.http_open)
+    ));
+    out.push_str(&format!(
+        "  ControlPort 127.0.0.1:{}: {}\n",
+        info.control_port,
+        open_txt(info.control_open)
+    ));
+    match info.fresh_age_secs {
+        Some(age) => out.push_str(&format!(
+            "Свежие мосты: кэш возрастом {} мин\n",
+            (age / 60.0) as u64
+        )),
+        None => out.push_str("Свежие мосты: кэша нет\n"),
+    }
+    out.push_str(&format!(
+        "Резервная копия системного прокси: {}\n",
+        if info.proxy_backup {
+            "есть"
+        } else {
+            "нет"
+        }
+    ));
+    let proxy_now = if !info.proxy_supported {
+        "недоступно"
+    } else {
+        match info.proxy_current {
+            Some(true) => "включён",
+            Some(false) => "выключен",
+            None => "неизвестно",
+        }
+    };
+    out.push_str(&format!("Системный прокси сейчас: {proxy_now}\n"));
+    out
+}
+
+fn run_status(paths: &AppPaths) -> i32 {
+    let settings = Settings::load(&paths.settings_file()).unwrap_or_default();
+    let pid_info = load_tor_pid(paths);
+    let tor_pid = pid_info.as_ref().map(|info| info.pid);
+    let tor_alive = tor_pid.map(process_alive).unwrap_or(false);
+    let backup = paths.proxy_backup_file();
+    let proxy_supported = is_supported();
+    let proxy_backup = has_backup(&backup);
+    let proxy_current = if proxy_supported {
+        get_current().ok().map(|current| current.enabled)
+    } else {
+        None
+    };
+    let info = StatusInfo {
+        home: paths.root().display().to_string(),
+        work_mode: settings.work_mode.as_str().to_owned(),
+        tor_mode: settings.tor_mode.as_str().to_owned(),
+        upstream: settings.upstream_proxy.clone(),
+        system_proxy_setting: settings.system_proxy,
+        tor_pid,
+        tor_alive,
+        socks_port: settings.socks_port,
+        http_port: settings.http_port,
+        control_port: settings.control_port,
+        socks_open: local_port_is_open(settings.socks_port, Duration::from_millis(200)),
+        http_open: local_port_is_open(settings.http_port, Duration::from_millis(200)),
+        control_open: local_port_is_open(settings.control_port, Duration::from_millis(200)),
+        fresh_age_secs: fresh_bridges_age(paths),
+        proxy_backup,
+        proxy_current,
+        proxy_supported,
+    };
+    print!("{}", format_status_report(&info));
+    0
+}
+
+// ------------------------------------------------------------------ doctor
+
+struct DoctorRow {
+    name: String,
+    ok: bool,
+    note: String,
+}
+
+fn format_doctor(home: &str, rows: &[DoctorRow]) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("{APP_NAME} {APP_VERSION} — самопроверка\n"));
+    out.push_str(&format!("Каталог данных: {home}\n"));
+    out.push('\n');
+    for row in rows {
+        let mark = if row.ok { "OK " } else { "FAIL" };
+        out.push_str(&format!("[{mark}] {}: {}\n", row.name, row.note));
+    }
+    out.push('\n');
+    let all_ok = rows.iter().all(|row| row.ok);
+    out.push_str("Итог: ");
+    out.push_str(if all_ok {
+        "всё готово к работе.\n"
+    } else {
+        "есть проблемы, см. выше.\n"
+    });
+    out
+}
+
+fn run_doctor(paths: &AppPaths) -> i32 {
+    let settings = Settings::load(&paths.settings_file()).unwrap_or_default();
+    let mut rows: Vec<DoctorRow> = Vec::new();
+
+    let test_file = paths.state_dir().join(".write-test");
+    let write_result = std::fs::create_dir_all(paths.state_dir())
+        .and_then(|_| std::fs::write(&test_file, b"ok"))
+        .and_then(|_| std::fs::remove_file(&test_file));
+    match write_result {
+        Ok(()) => rows.push(DoctorRow {
+            name: "Каталог данных доступен для записи".into(),
+            ok: true,
+            note: paths.root().display().to_string(),
+        }),
+        Err(err) => rows.push(DoctorRow {
+            name: "Каталог данных доступен для записи".into(),
+            ok: false,
+            note: err.to_string(),
+        }),
+    }
+
+    match allocate_ports(TorPorts::new(
+        settings.socks_port,
+        settings.http_port,
+        settings.control_port,
+    )) {
+        Ok(ports) => {
+            let distinct = {
+                let mut values = ports.as_array().to_vec();
+                values.sort_unstable();
+                values.dedup();
+                values.len() == 3
+            };
+            rows.push(DoctorRow {
+                name: "Свободные локальные порты".into(),
+                ok: distinct,
+                note: format!("{}/{}/{}", ports.socks, ports.http, ports.control),
+            });
+        }
+        Err(err) => rows.push(DoctorRow {
+            name: "Свободные локальные порты".into(),
+            ok: false,
+            note: err.to_string(),
+        }),
+    }
+
+    let backup = paths.proxy_backup_file();
+    let proxy_row = if is_supported() && has_backup(&backup) {
+        restore_system_proxy(&backup);
+        (
+            true,
+            "восстановлены настройки после прошлого запуска".to_owned(),
+        )
+    } else if is_supported() {
+        match get_current() {
+            Ok(current) => (
+                true,
+                format!(
+                    "прокси сейчас {}",
+                    if current.enabled {
+                        "включён"
+                    } else {
+                        "выключен"
+                    }
+                ),
+            ),
+            Err(err) => (false, err.to_string()),
+        }
+    } else {
+        (true, "не Windows — системный прокси недоступен".to_owned())
+    };
+    rows.push(DoctorRow {
+        name: "Системный прокси Windows".into(),
+        ok: proxy_row.0,
+        note: proxy_row.1,
+    });
+
+    match resolve_install(paths, &settings.tor_dir) {
+        Some(install) => rows.push(DoctorRow {
+            name: "Tor Expert Bundle".into(),
+            ok: true,
+            note: format!("{}: {}", install.version, install.root.display()),
+        }),
+        None => rows.push(DoctorRow {
+            name: "Tor Expert Bundle".into(),
+            ok: true,
+            note: "не установлен — будет скачан при первом подключении (~24 МБ)".into(),
+        }),
+    }
+
+    let home = paths.root().display().to_string();
+    print!("{}", format_doctor(&home, &rows));
+    if rows.iter().all(|row| row.ok) {
+        0
+    } else {
+        1
+    }
+}
+
+// -------------------------------------------------------- other subcommands
+
+fn run_disconnect(paths: &AppPaths) -> i32 {
+    let stopped = cleanup_stale_processes(paths, None, None, None, None, None);
+    if stopped.is_empty() {
+        println!("Зависшие процессы Tor не найдены.");
+    } else {
+        println!("Остановлены зависшие процессы Tor ({} шт.).", stopped.len());
+    }
+    let backup = paths.proxy_backup_file();
+    if is_supported() && has_backup(&backup) && restore_stale_proxy(&backup) {
+        println!("Настройки системного прокси восстановлены.");
+    }
+    0
+}
+
+fn run_restore_proxy(paths: &AppPaths) -> i32 {
+    if !is_supported() {
+        println!("Системный прокси Windows доступен только на Windows.");
+        return 0;
+    }
+    if restore_system_proxy(&paths.proxy_backup_file()) {
+        println!("Настройки системного прокси восстановлены.");
+    } else {
+        println!("Резервная копия настроек прокси не найдена — восстанавливать нечего.");
+    }
+    0
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let paths = AppPaths::from_env();
+    let code = match cli.command {
+        Commands::Connect(args) => {
+            let settings = Settings::load(&paths.settings_file()).unwrap_or_default();
+            run_connect(&paths, settings, &args)
+        }
+        Commands::Status => run_status(&paths),
+        Commands::Disconnect => run_disconnect(&paths),
+        Commands::Doctor => run_doctor(&paths),
+        Commands::RestoreProxy => run_restore_proxy(&paths),
+    };
+    ExitCode::from(code as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_connect_defaults() {
+        let cli = Cli::try_parse_from(["saya", "connect"]).unwrap();
+        match cli.command {
+            Commands::Connect(args) => {
+                assert!(args.tor_mode.is_none());
+                assert_eq!(args.timeout, 300);
+                assert!(args.duration.is_none());
+                assert!(!args.no_system_proxy);
+                assert!(!args.verbose);
+            }
+            _ => panic!("expected connect"),
+        }
+    }
+
+    #[test]
+    fn parses_connect_flags_and_mode() {
+        let cli = Cli::try_parse_from([
+            "saya",
+            "connect",
+            "--tor-mode",
+            "obfs4",
+            "--timeout",
+            "45",
+            "--duration",
+            "10",
+            "--no-system-proxy",
+            "-v",
+        ])
+        .unwrap();
+        match cli.command {
+            Commands::Connect(args) => {
+                assert_eq!(args.tor_mode, Some(TorMode::Obfs4));
+                assert_eq!(args.timeout, 45);
+                assert_eq!(args.duration, Some(10));
+                assert!(args.no_system_proxy);
+                assert!(args.verbose);
+            }
+            _ => panic!("expected connect"),
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_and_service_modes() {
+        assert!(Cli::try_parse_from(["saya", "connect", "--tor-mode", "nope"]).is_err());
+        // `fresh` is an internal mode and must not be selectable.
+        assert!(Cli::try_parse_from(["saya", "connect", "--tor-mode", "fresh"]).is_err());
+    }
+
+    #[test]
+    fn parses_simple_subcommands() {
+        assert!(matches!(
+            Cli::try_parse_from(["saya", "status"]).unwrap().command,
+            Commands::Status
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["saya", "disconnect"]).unwrap().command,
+            Commands::Disconnect
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["saya", "doctor"]).unwrap().command,
+            Commands::Doctor
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["saya", "restore-proxy"])
+                .unwrap()
+                .command,
+            Commands::RestoreProxy
+        ));
+    }
+
+    #[test]
+    fn mode_parser_accepts_supported_values() {
+        assert_eq!(parse_tor_mode_cli("auto").unwrap(), TorMode::Auto);
+        assert_eq!(parse_tor_mode_cli("custom").unwrap(), TorMode::Custom);
+        assert!(parse_tor_mode_cli("fresh").is_err());
+        assert!(parse_tor_mode_cli("").is_err());
+    }
+
+    #[test]
+    fn russian_state_and_level_mappings() {
+        assert_eq!(state_ru(DaemonState::Preparing), "Подготовка");
+        assert_eq!(state_ru(DaemonState::Connected), "Подключено");
+        assert_eq!(state_ru(DaemonState::Error), "Ошибка");
+        assert_eq!(level_ru(LogLevel::Info), "инфо");
+        assert_eq!(level_ru(LogLevel::Ok), "ок");
+        assert_eq!(level_ru(LogLevel::Warn), "вним");
+        assert_eq!(level_ru(LogLevel::Error), "ошибка");
+        assert_eq!(level_ru(LogLevel::Debug), "отладка");
+    }
+
+    #[test]
+    fn ip_line_formats_country_and_tor_state() {
+        assert_eq!(
+            format_ip_line(
+                "1.2.3.4",
+                Some(true),
+                Some("DE"),
+                Some("Германия"),
+                Some("Berlin")
+            ),
+            "[ip] Выходной IP: 1.2.3.4 | Германия Berlin | Tor: да"
+        );
+        // Falls back to the built-in Russian country table.
+        assert_eq!(
+            format_ip_line("1.2.3.4", Some(false), Some("nl"), None, None),
+            "[ip] Выходной IP: 1.2.3.4 | Нидерланды  | Tor: нет"
+        );
+        // Unknown code falls back to the code itself; unknown Tor state.
+        assert_eq!(
+            format_ip_line("1.2.3.4", None, Some("ZZ"), None, None),
+            "[ip] Выходной IP: 1.2.3.4 | ZZ  | Tor: нет данных"
+        );
+    }
+
+    #[test]
+    fn progress_emission_threshold() {
+        assert!(should_emit_progress(0, -100));
+        assert!(should_emit_progress(100, 90));
+        assert!(should_emit_progress(20, 5));
+        assert!(!should_emit_progress(12, 5));
+        assert!(!should_emit_progress(11, 5));
+        assert_eq!(
+            format_progress_line(5, "Запуск Tor"),
+            "  …   5%  Запуск Tor"
+        );
+        assert_eq!(format_progress_line(100, "Готово"), "  … 100%  Готово");
+    }
+
+    #[test]
+    fn custom_mode_validation_messages() {
+        assert!(check_custom_mode("obfs4 1.2.3.4:443 FP cert=abc iat-mode=0").is_ok());
+        assert!(check_custom_mode("   ").unwrap_err().contains("нет мостов"));
+        assert!(check_custom_mode("bogus-type 1.2.3.4:443")
+            .unwrap_err()
+            .contains("Ошибка в списке мостов"));
+    }
+
+    #[test]
+    fn effective_timeout_is_at_least_30() {
+        assert_eq!(effective_timeout(0), 30);
+        assert_eq!(effective_timeout(5), 30);
+        assert_eq!(effective_timeout(300), 300);
+    }
+
+    #[test]
+    fn status_report_lists_expected_fields() {
+        let info = StatusInfo {
+            home: r"C:\Saya".into(),
+            work_mode: "proxy".into(),
+            tor_mode: "auto".into(),
+            upstream: String::new(),
+            system_proxy_setting: true,
+            tor_pid: Some(4242),
+            tor_alive: true,
+            socks_port: 9150,
+            http_port: 9080,
+            control_port: 9151,
+            socks_open: true,
+            http_open: false,
+            control_open: false,
+            fresh_age_secs: Some(120.0),
+            proxy_backup: true,
+            proxy_current: Some(true),
+            proxy_supported: true,
+        };
+        let report = format_status_report(&info);
+        assert!(report.contains("Каталог данных: C:\\Saya"));
+        assert!(report.contains("Режим работы: proxy"));
+        assert!(report.contains("Способ подключения Tor: auto"));
+        assert!(report.contains("Вышестоящий прокси: не задан"));
+        assert!(report.contains("Tor: запущен (PID 4242)"));
+        assert!(report.contains("SOCKS5 127.0.0.1:9150: открыт"));
+        assert!(report.contains("HTTP 127.0.0.1:9080: закрыт"));
+        assert!(report.contains("Свежие мосты: кэш возрастом 2 мин"));
+        assert!(report.contains("Системный прокси сейчас: включён"));
+    }
+
+    #[test]
+    fn status_report_handles_missing_values() {
+        let info = StatusInfo {
+            home: "/home/saya".into(),
+            work_mode: "tun".into(),
+            tor_mode: "direct".into(),
+            upstream: "socks5://127.0.0.1:7890".into(),
+            system_proxy_setting: false,
+            tor_pid: None,
+            tor_alive: false,
+            socks_port: 9150,
+            http_port: 9080,
+            control_port: 9151,
+            socks_open: false,
+            http_open: false,
+            control_open: false,
+            fresh_age_secs: None,
+            proxy_backup: false,
+            proxy_current: None,
+            proxy_supported: false,
+        };
+        let report = format_status_report(&info);
+        assert!(report.contains("Вышестоящий прокси: socks5://127.0.0.1:7890"));
+        assert!(report.contains("Tor: не запущен\n"));
+        assert!(report.contains("Свежие мосты: кэша нет"));
+        assert!(report.contains("Системный прокси сейчас: недоступно"));
+    }
+
+    #[test]
+    fn doctor_report_format_matches_reference() {
+        let rows = vec![
+            DoctorRow {
+                name: "Каталог данных доступен для записи".into(),
+                ok: true,
+                note: r"C:\Saya".into(),
+            },
+            DoctorRow {
+                name: "Tor Expert Bundle".into(),
+                ok: false,
+                note: "нет".into(),
+            },
+        ];
+        let text = format_doctor(r"C:\Saya", &rows);
+        let expected = format!(
+            "{APP_NAME} {APP_VERSION} — самопроверка\n\
+             Каталог данных: C:\\Saya\n\n\
+             [OK ] Каталог данных доступен для записи: C:\\Saya\n\
+             [FAIL] Tor Expert Bundle: нет\n\n\
+             Итог: есть проблемы, см. выше.\n"
+        );
+        assert_eq!(text, expected);
+
+        let ok_rows = vec![DoctorRow {
+            name: "Тест".into(),
+            ok: true,
+            note: "ок".into(),
+        }];
+        assert!(format_doctor("/home", &ok_rows).ends_with("Итог: всё готово к работе.\n"));
+    }
 }

@@ -72,3 +72,63 @@ pub const FRESH_BRIDGES_REFRESH_AGE_SECS: u64 = 15 * 60;
 pub const AUTO_RECOVERY_WINDOW_SECS: u64 = 15 * 60;
 pub const AUTO_RECOVERY_MAX_ATTEMPTS: u32 = 3;
 pub const AUTO_RECOVERY_DELAY_SECS: f64 = 1.5;
+
+/// Russian names for the country codes most often seen as Tor exit nodes.
+pub const COUNTRY_RU: &[(&str, &str)] = &[
+    ("NL", "Нидерланды"),
+    ("DE", "Германия"),
+    ("US", "США"),
+    ("FR", "Франция"),
+    ("GB", "Великобритания"),
+    ("SE", "Швеция"),
+    ("FI", "Финляндия"),
+    ("CH", "Швейцария"),
+    ("AT", "Австрия"),
+    ("CA", "Канада"),
+    ("RO", "Румыния"),
+    ("PL", "Польша"),
+    ("CZ", "Чехия"),
+    ("MD", "Молдова"),
+    ("EE", "Эстония"),
+    ("LV", "Латвия"),
+    ("LT", "Литва"),
+    ("UA", "Украина"),
+    ("KZ", "Казахстан"),
+    ("GE", "Грузия"),
+    ("AM", "Армения"),
+    ("TR", "Турция"),
+    ("JP", "Япония"),
+    ("SG", "Сингапур"),
+    ("HK", "Гонконг"),
+    ("AU", "Австралия"),
+    ("BR", "Бразилия"),
+    ("IN", "Индия"),
+    ("ES", "Испания"),
+    ("IT", "Италия"),
+    ("NO", "Норвегия"),
+    ("DK", "Дания"),
+    ("BE", "Бельгия"),
+    ("LU", "Люксембург"),
+    ("IS", "Исландия"),
+    ("IE", "Ирландия"),
+    ("PT", "Португалия"),
+    ("HU", "Венгрия"),
+    ("BG", "Болгария"),
+    ("RS", "Сербия"),
+    ("IL", "Израиль"),
+    ("AE", "ОАЭ"),
+    ("KR", "Южная Корея"),
+    ("TW", "Тайвань"),
+    ("MX", "Мексика"),
+    ("AR", "Аргентина"),
+    ("CL", "Чили"),
+    ("ZA", "ЮАР"),
+];
+
+/// Russian country name for an uppercase ISO 3166-1 alpha-2 code.
+pub fn country_name(code: &str) -> Option<&'static str> {
+    COUNTRY_RU
+        .iter()
+        .find(|(country_code, _)| *country_code == code)
+        .map(|(_, name)| *name)
+}

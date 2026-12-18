@@ -106,9 +106,10 @@ signed DLL** распространяются по отдельной более
       `ProxyOverride`, `AutoConfigURL`), резервная копия `state\proxy_backup.json`, восстановление, stale-restore
       при следующем запуске, список исключений (российские домены + локальные адреса + существующие исключения).
       Реализовано в `crates/saya-platform/src/{process,wininet}.rs`; 11 unit-тестов.
-- [ ] `saya-cli`: `connect` (режимы Tor, `--no-system-proxy`, таймаут, длительность), `status`, `disconnect`,
+- [x] `saya-cli`: `connect` (режимы Tor, `--no-system-proxy`, таймаут, длительность), `status`, `disconnect`,
       `doctor` (самопроверка), `restore-proxy`, `--version`.
-- [ ] Тесты: torrc, нормализация мостов, порядок `auto`, парсинг Moat, настройки, парсинг bootstrap-ответов,
+      Реализовано в `apps/saya-cli/src/main.rs` (clap 4 + ctrlc 3); 13 unit-тестов.
+- [x] Тесты: torrc, нормализация мостов, порядок `auto`, парсинг Moat, настройки, парсинг bootstrap-ответов,
       backoff автовосстановления, выбор Snowflake-моста; сетевые тесты за флагом `SAYA_TEST_NETWORK=1`.
 
 **Критерий приёмки:** на Windows 10/11 `saya-cli connect --tor-mode direct|obfs4|snowflake|auto` доводит Tor до
