@@ -10,3 +10,16 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+flate2 = "1"
+hex = "0.4"
+saya-core = { path = "../saya-core" }
+saya-net = { path = "../saya-net" }
+saya-platform = { path = "../saya-platform" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tar = "0.4"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

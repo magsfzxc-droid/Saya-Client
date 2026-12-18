@@ -69,12 +69,13 @@ signed DLL** распространяются по отдельной более
 - [x] `saya-core`: `AppPaths` (`%LOCALAPPDATA%\Saya`, `SAYA_HOME`), настройки по умолчанию, валидация
       (`sanitize`), атомарное сохранение `settings.json` (BOM-устойчивое чтение), typed events, константы.
       Реализовано в `crates/saya-core/src/{paths,settings,events,constants,mirrors,bridges,bypass,error}.rs`; 42 unit-теста.
-- [ ] `saya-tor` — загрузчик:
+- [x] `saya-tor` — загрузчик:
   - ручной каталог Tor, установленный bundle, выбор последней стабильной версии с зеркал;
   - зеркала из `config.py` (швеция, SourceForge, torproject, eff), прогресс, отмена;
   - проверка SHA-256 (подписанные суммы, fallback), безопасная распаковка tar.gz, атомарная установка в
     `bin/tor-<версия>`, маркер `install.json`;
   - чтение встроенных мостов из `pt_config.json` с запасными списками; фильтрация Snowflake от `rsc.cdn77.org`.
+  Реализовано в `crates/saya-tor/src/{bundle,bridges,fresh,downloader}.rs`; 28 unit-тестов.
 - [ ] `saya-tor` — `torrc`:
   - `SocksPort`, `HTTPTunnelPort`, `ControlPort`, `CookieAuthentication 1`, `DataDirectory`, `GeoIP*`;
   - режимы `direct`, `obfs4`, `snowflake`, `custom`, `fresh`; `ClientTransportPlugin ... exec lyrebird.exe`;
