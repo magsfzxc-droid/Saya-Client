@@ -1,6 +1,6 @@
 # План разработки Saya Client
 
-Статус: **проектирование, M0 не начат**.
+Статус: **M0 завершён, M1 в работе**.
 Репозиторий: `D:\Saya-Client`. Референс поведения (только чтение): `C:\Users\Lecoo\Desktop\volya-free`.
 
 ## 1. Видение и цели
@@ -41,15 +41,17 @@ Bundle и предоставляет доступ к сети Tor через н�
 
 ### M0. Документация и каркас workspace
 
-- [~] Установить окружение: `rustup` (stable, MSVC), VS Build Tools (C++), Windows SDK, Git; проверить
-      `rustc --version`, `cargo --version`. Git найден (`C:\Program Files\Git\cmd\git.exe`); Rust ставит
-      пользователь.
+- [x] Установить окружение: `rustup` (stable, MSVC), VS Build Tools (C++), Windows SDK, Git; проверить
+      `rustc --version`, `cargo --version`. Установлено: Rust 1.100.1 `x86_64-pc-windows-msvc`, Git
+      (`C:\Program Files\Git\cmd\git.exe`), VS Build Tools 2022 (`VC.Tools.x86.x64` 14.44) + Windows SDK
+      10.0.26100.0. Для сборки из PowerShell без Developer Command Prompt запускайте `vcvars64.bat` (или
+      `cargo` из Developer PowerShell): в обычном PATH есть несовместимый `link.exe` от coreutils.
 - [x] Создать workspace `Cargo.toml` и crate-заготовки из `AGENTS.md` (без бизнес-логики).
-- [~] Добавить `.gitignore`, `.gitattributes`, `rustfmt.toml`; `Cargo.lock` появится после первого запуска
-      `cargo check`/`cargo test`.
+- [x] Добавить `.gitignore`, `.gitattributes`, `rustfmt.toml`, `Cargo.lock` (закоммичен после первого
+      успешного `cargo test`).
 - [x] Проверить лицензию Wintun и зафиксировать решение (см. ниже и `SECURITY.md`).
-- [ ] Настроить локальные проверки: `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test` (после
-      установки Rust).
+- [x] Настроить локальные проверки: `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test` — проходят
+      (на этапе M0 — на заготовках; в M1 добавлены тесты `saya-core`).
 
 **Решение по Wintun (2026-12-19):** используем официальный подписанный `wintun.dll` из архива
 `wintun-0.14.1.zip` (wintun.net), SHA-256 архива
@@ -64,8 +66,9 @@ signed DLL** распространяются по отдельной более
 
 ### M1. Ядро Tor (паритет с «Волей»)
 
-- [ ] `saya-core`: `AppPaths` (`%LOCALAPPDATA%\Saya`, `SAYA_HOME`), настройки по умолчанию, валидация
+- [x] `saya-core`: `AppPaths` (`%LOCALAPPDATA%\Saya`, `SAYA_HOME`), настройки по умолчанию, валидация
       (`sanitize`), атомарное сохранение `settings.json` (BOM-устойчивое чтение), typed events, константы.
+      Реализовано в `crates/saya-core/src/{paths,settings,events,constants,error}.rs`; 38 unit-тестов.
 - [ ] `saya-tor` — загрузчик:
   - ручной каталог Tor, установленный bundle, выбор последней стабильной версии с зеркал;
   - зеркала из `config.py` (швеция, SourceForge, torproject, eff), прогресс, отмена;
