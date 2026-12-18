@@ -68,7 +68,7 @@ signed DLL** распространяются по отдельной более
 
 - [x] `saya-core`: `AppPaths` (`%LOCALAPPDATA%\Saya`, `SAYA_HOME`), настройки по умолчанию, валидация
       (`sanitize`), атомарное сохранение `settings.json` (BOM-устойчивое чтение), typed events, константы.
-      Реализовано в `crates/saya-core/src/{paths,settings,events,constants,error}.rs`; 38 unit-тестов.
+      Реализовано в `crates/saya-core/src/{paths,settings,events,constants,mirrors,bridges,bypass,error}.rs`; 42 unit-теста.
 - [ ] `saya-tor` — загрузчик:
   - ручной каталог Tor, установленный bundle, выбор последней стабильной версии с зеркал;
   - зеркала из `config.py` (швеция, SourceForge, torproject, eff), прогресс, отмена;
@@ -92,8 +92,9 @@ signed DLL** распространяются по отдельной более
   - второй круг через локальный прокси (автопоиск типичных портов) или через заданный `upstream_proxy`;
   - кэш свежих мостов `cache\fresh_bridges.json` (TTL 12 ч, фоновое обновление через Moat API при возрасте
     > 15 мин, сброс при неудаче `fresh`).
-- [ ] `saya-net`: SOCKS5-клиент, HTTPS через SOCKS5, проверка выходного IP (`check.torproject.org/api/ip`,
+- [x] `saya-net`: SOCKS5-клиент, HTTPS через SOCKS5, проверка выходного IP (`check.torproject.org/api/ip`,
       `ipwho.is`, `ipinfo.io`, `api.ipify.org`), Moat API клиент, поиск локального прокси.
+      Реализовано в `crates/saya-net/src/{ports,socks,http,check,moat,local_proxy}.rs`; 17 unit-тестов.
 - [ ] Автовосстановление: при неожиданном выходе `tor.exe` в состоянии `connected` — до 3 попыток за 15 минут
       с задержкой 1.5 с; отключаемо для CLI/скриптов.
 - [ ] `saya-platform` (Windows): системный прокси WinINET через реестр (`ProxyEnable`, `ProxyServer`,
