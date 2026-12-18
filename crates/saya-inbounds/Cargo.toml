@@ -1,0 +1,12 @@
+[package]
+name = "saya-inbounds"
+description = "Inbound VPN protocols: WireGuard and Shadowsocks over the local Tor SOCKS5 proxy"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]

@@ -1,0 +1,12 @@
+[package]
+name = "saya-ipc"
+description = "Local IPC protocol between the Saya daemon and frontends"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]

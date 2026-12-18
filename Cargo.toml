@@ -1,0 +1,39 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/saya-core",
+    "crates/saya-tor",
+    "crates/saya-net",
+    "crates/saya-tunnel",
+    "crates/saya-inbounds",
+    "crates/saya-platform",
+    "crates/saya-daemon",
+    "crates/saya-ipc",
+    "apps/saya-cli",
+    "apps/saya-tui",
+]
+default-members = [
+    "crates/saya-core",
+    "crates/saya-tor",
+    "crates/saya-net",
+    "crates/saya-tunnel",
+    "crates/saya-inbounds",
+    "crates/saya-platform",
+    "crates/saya-daemon",
+    "crates/saya-ipc",
+    "apps/saya-cli",
+    "apps/saya-tui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT"
+authors = ["magsfzxc-droid"]
+repository = "https://github.com/magsfzxc-droid/Saya-Client"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

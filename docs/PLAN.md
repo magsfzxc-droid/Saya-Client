@@ -41,13 +41,23 @@ Bundle и предоставляет доступ к сети Tor через н�
 
 ### M0. Документация и каркас workspace
 
-- [ ] Установить окружение: `rustup` (stable, MSVC), VS Build Tools (C++), Windows SDK, Git; проверить
-      `rustc --version`, `cargo --version`.
-- [ ] Создать workspace `Cargo.toml` и crate-заготовки из `AGENTS.md` (без бизнес-логики).
-- [ ] Добавить `.gitignore`, `rustfmt.toml`, настройки `clippy`, `Cargo.lock` в репозиторий.
-- [ ] Проверить лицензию Wintun и зафиксировать решение (своя поставка `wintun.dll`, загрузка при первом
-      запуске, пользовательский файл или альтернатива) в этом плане и `SECURITY.md`.
-- [ ] Настроить локальные проверки: `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`.
+- [~] Установить окружение: `rustup` (stable, MSVC), VS Build Tools (C++), Windows SDK, Git; проверить
+      `rustc --version`, `cargo --version`. Git найден (`C:\Program Files\Git\cmd\git.exe`); Rust ставит
+      пользователь.
+- [x] Создать workspace `Cargo.toml` и crate-заготовки из `AGENTS.md` (без бизнес-логики).
+- [~] Добавить `.gitignore`, `.gitattributes`, `rustfmt.toml`; `Cargo.lock` появится после первого запуска
+      `cargo check`/`cargo test`.
+- [x] Проверить лицензию Wintun и зафиксировать решение (см. ниже и `SECURITY.md`).
+- [ ] Настроить локальные проверки: `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test` (после
+      установки Rust).
+
+**Решение по Wintun (2026-12-19):** используем официальный подписанный `wintun.dll` из архива
+`wintun-0.14.1.zip` (wintun.net), SHA-256 архива
+`07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51`. Исходники Wintun — GPLv2, но **prebuilt
+signed DLL** распространяются по отдельной более разрешительной лицензии из ZIP: их можно поставлять вместе с
+приложением, использующим только API (`wintun.h`), без изменения/реверса/отдельной перепродажи. Планируется
+положить `wintun.dll` (amd64) и `LICENSE-WINTUN.txt` в `assets/wintun/` (этап M3), проверять SHA-256 при сборке
+и загружать DLL динамически. Исходники GPLv2 в проект не включаются.
 
 **Критерий приёмки:** `cargo check --workspace` и `cargo test --workspace` проходят на пустых заготовках;
 документы лежат в репозитории; решение по Wintun записано.

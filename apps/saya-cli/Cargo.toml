@@ -1,0 +1,17 @@
+[package]
+name = "saya-cli"
+description = "Saya Client command-line interface"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "saya"
+path = "src/main.rs"
+
+[dependencies]
+saya-core = { path = "../../crates/saya-core" }

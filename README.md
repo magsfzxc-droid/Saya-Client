@@ -127,6 +127,7 @@ saya doctor
 - [`docs/PROTOCOLS.md`](docs/PROTOCOLS.md) — режимы, протоколы и split tunneling.
 - [`docs/SECURITY.md`](docs/SECURITY.md) — модель угроз и правила безопасности.
 - [`docs/TESTING.md`](docs/TESTING.md) — тестирование и ручная матрица проверок.
+- [`docs/THIRD_PARTY.md`](docs/THIRD_PARTY.md) — сторонние компоненты и лицензии (Tor, Wintun, crates).
 
 ## Лицензия
 

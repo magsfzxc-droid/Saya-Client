@@ -1,0 +1,12 @@
+[package]
+name = "saya-tunnel"
+description = "Userspace TCP/IP stack, TUN integration, fake-IP DNS and per-app policy routing"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]

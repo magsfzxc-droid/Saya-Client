@@ -1,0 +1,12 @@
+[package]
+name = "saya-core"
+description = "Saya Client core models, settings, paths and events"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]

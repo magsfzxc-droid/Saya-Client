@@ -1,0 +1,12 @@
+[package]
+name = "saya-platform"
+description = "Platform-specific integrations: Windows proxy, Wintun, routes, DNS and process lookup"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
