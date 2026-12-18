@@ -71,4 +71,4 @@ pub const FRESH_BRIDGES_REFRESH_AGE_SECS: u64 = 15 * 60;
 /// Auto-recovery window (15 minutes) and maximum attempts (3).
 pub const AUTO_RECOVERY_WINDOW_SECS: u64 = 15 * 60;
 pub const AUTO_RECOVERY_MAX_ATTEMPTS: u32 = 3;
-pub const AUTO_RECOVERY_DELAY_SECS: u64 = 2;
+pub const AUTO_RECOVERY_DELAY_SECS: f64 = 1.5;

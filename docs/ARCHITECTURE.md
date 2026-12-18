@@ -87,7 +87,7 @@
 | `Progress` | `percent`, `detail` |
 | `Attempt` | `tor_mode`, `index`, `total`, `via_local_proxy` |
 | `Ports` | `socks`, `http`, `control` (порты Tor), `inbound` (порты inbounds) |
-| `ExitIp` | `ip`, `is_tor`, `country`, `city`, `error` |
+| `ExitIp` | `ip`, `is_tor`, `country`, `country_name`, `city`, `org`, `error` |
 | `Log` | `level`, `target`, `text` (без адресов назначения на `info`) |
 | `InboundStatus` | `kind`, `running`, `listen`, `connections` |
 | `RuleMatched` | `process`, `action` (`Tor`/`Direct`) — только на `debug`/агрегаты |

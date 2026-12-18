@@ -43,6 +43,7 @@ pub enum LogLevel {
     Error,
     Warn,
     Info,
+    Ok,
     Debug,
     Trace,
 }
@@ -54,6 +55,7 @@ impl LogLevel {
             Self::Error => "error",
             Self::Warn => "warn",
             Self::Info => "info",
+            Self::Ok => "ok",
             Self::Debug => "debug",
             Self::Trace => "trace",
         }
@@ -129,7 +131,9 @@ pub enum DaemonEvent {
         ip: Option<String>,
         is_tor: Option<bool>,
         country: Option<String>,
+        country_name: Option<String>,
         city: Option<String>,
+        org: Option<String>,
         error: Option<String>,
     },
     /// Log line (without destination addresses/secrets at `info`).
@@ -225,7 +229,9 @@ mod tests {
             ip: Some("185.220.101.1".into()),
             is_tor: Some(true),
             country: Some("DE".into()),
+            country_name: Some("Германия".into()),
             city: None,
+            org: None,
             error: None,
         };
         let json = serde_json::to_string(&event).unwrap();
@@ -243,6 +249,15 @@ mod tests {
         let value = serde_json::to_value(&log).unwrap();
         assert_eq!(value["type"], "log");
         assert_eq!(value["level"], "info");
+
+        let ok = DaemonEvent::Log {
+            level: LogLevel::Ok,
+            target: "saya_tor::manager".into(),
+            text: "connected".into(),
+        };
+        let value = serde_json::to_value(&ok).unwrap();
+        assert_eq!(value["level"], "ok");
+        assert_eq!(LogLevel::Ok.as_str(), "ok");
 
         let status = DaemonEvent::InboundStatus {
             kind: InboundKind::Shadowsocks,
@@ -281,7 +296,9 @@ mod tests {
                 ip: None,
                 is_tor: None,
                 country: None,
+                country_name: None,
                 city: None,
+                org: None,
                 error: Some("timeout".into()),
             },
         ];
