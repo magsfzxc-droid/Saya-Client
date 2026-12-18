@@ -97,9 +97,10 @@ signed DLL** распространяются по отдельной более
       Реализовано в `crates/saya-net/src/{ports,socks,http,check,moat,local_proxy}.rs`; 17 unit-тестов.
 - [ ] Автовосстановление: при неожиданном выходе `tor.exe` в состоянии `connected` — до 3 попыток за 15 минут
       с задержкой 1.5 с; отключаемо для CLI/скриптов.
-- [ ] `saya-platform` (Windows): системный прокси WinINET через реестр (`ProxyEnable`, `ProxyServer`,
+- [x] `saya-platform` (Windows): системный прокси WinINET через реестр (`ProxyEnable`, `ProxyServer`,
       `ProxyOverride`, `AutoConfigURL`), резервная копия `state\proxy_backup.json`, восстановление, stale-restore
       при следующем запуске, список исключений (российские домены + локальные адреса + существующие исключения).
+      Реализовано в `crates/saya-platform/src/{process,wininet}.rs`; 11 unit-тестов.
 - [ ] `saya-cli`: `connect` (режимы Tor, `--no-system-proxy`, таймаут, длительность), `status`, `disconnect`,
       `doctor` (самопроверка), `restore-proxy`, `--version`.
 - [ ] Тесты: torrc, нормализация мостов, порядок `auto`, парсинг Moat, настройки, парсинг bootstrap-ответов,

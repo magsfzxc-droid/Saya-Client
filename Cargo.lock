@@ -227,6 +227,14 @@ dependencies = [
 [[package]]
 name = "saya-platform"
 version = "0.1.0"
+dependencies = [
+ "saya-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "saya-tor"
