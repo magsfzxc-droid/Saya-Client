@@ -20,6 +20,9 @@ pub enum TorError {
     /// Upstream proxy string validation/normalization error.
     #[error("{0}")]
     Upstream(String),
+    /// `torrc` generation error (unknown mode, missing bridges, ...).
+    #[error("{0}")]
+    Torrc(String),
     /// Network layer error.
     #[error(transparent)]
     Net(#[from] saya_net::NetError),

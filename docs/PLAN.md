@@ -76,11 +76,12 @@ signed DLL** распространяются по отдельной более
     `bin/tor-<версия>`, маркер `install.json`;
   - чтение встроенных мостов из `pt_config.json` с запасными списками; фильтрация Snowflake от `rsc.cdn77.org`.
   Реализовано в `crates/saya-tor/src/{bundle,bridges,fresh,downloader}.rs`; 28 unit-тестов.
-- [ ] `saya-tor` — `torrc`:
+- [x] `saya-tor` — `torrc`:
   - `SocksPort`, `HTTPTunnelPort`, `ControlPort`, `CookieAuthentication 1`, `DataDirectory`, `GeoIP*`;
   - режимы `direct`, `obfs4`, `snowflake`, `custom`, `fresh`; `ClientTransportPlugin ... exec lyrebird.exe`;
   - разбор `upstream_proxy` (`socks5://`, `socks4a://`, `http://`, `https://`) в директивы Tor;
   - корректная запись путей с пробелами (8.3 short path / кавычки).
+  Реализовано в `crates/saya-tor/src/torrc.rs`; 10 unit-тестов (всего в `saya-tor` 38).
 - [ ] `saya-tor` — supervisor:
   - выделение свободных портов (9150/9080/9151 + сдвиг), повтор при занятом порте;
   - запуск `tor.exe -f torrc` без окна, `state\tor.pid`, лог `logs\tor.log` с ротацией > 2 МБ;
