@@ -81,24 +81,27 @@ signed DLL** распространяются по отдельной более
   - режимы `direct`, `obfs4`, `snowflake`, `custom`, `fresh`; `ClientTransportPlugin ... exec lyrebird.exe`;
   - разбор `upstream_proxy` (`socks5://`, `socks4a://`, `http://`, `https://`) в директивы Tor;
   - корректная запись путей с пробелами (8.3 short path / кавычки).
-  Реализовано в `crates/saya-tor/src/torrc.rs`; 10 unit-тестов (всего в `saya-tor` 38).
-- [ ] `saya-tor` — supervisor:
+  Реализовано в `crates/saya-tor/src/torrc.rs`; 10 unit-тестов (всего в `saya-tor` 83).
+- [x] `saya-tor` — supervisor:
   - выделение свободных портов (9150/9080/9151 + сдвиг), повтор при занятом порте;
   - запуск `tor.exe -f torrc` без окна, `state\tor.pid`, лог `logs\tor.log` с ротацией > 2 МБ;
   - очистка только своих зависших `tor.exe`/`lyrebird.exe` при старте и при ошибке data dir;
   - ControlPort: cookie-auth, `GETINFO status/bootstrap-phase`, парсинг `PROGRESS/TAG/SUMMARY`, таймауты
     bootstrap/stall по режимам, проверка реального открытия SOCKS-порта;
   - остановка: `SIGNAL SHUTDOWN` → ожидание → terminate → `taskkill /F /T` → kill.
-- [ ] Оркестрация режимов Tor:
+  Реализовано в `crates/saya-tor/src/{pid,control,bootstrap,supervisor}.rs`.
+- [x] Оркестрация режимов Tor:
   - фиксированные режимы и `auto`: `fresh` → `last_good_mode` → `snowflake` → `obfs4` → `direct`;
   - второй круг через локальный прокси (автопоиск типичных портов) или через заданный `upstream_proxy`;
   - кэш свежих мостов `cache\fresh_bridges.json` (TTL 12 ч, фоновое обновление через Moat API при возрасте
     > 15 мин, сброс при неудаче `fresh`).
+  Реализовано в `crates/saya-tor/src/manager.rs`.
 - [x] `saya-net`: SOCKS5-клиент, HTTPS через SOCKS5, проверка выходного IP (`check.torproject.org/api/ip`,
       `ipwho.is`, `ipinfo.io`, `api.ipify.org`), Moat API клиент, поиск локального прокси.
       Реализовано в `crates/saya-net/src/{ports,socks,http,check,moat,local_proxy}.rs`; 17 unit-тестов.
-- [ ] Автовосстановление: при неожиданном выходе `tor.exe` в состоянии `connected` — до 3 попыток за 15 минут
+- [x] Автовосстановление: при неожиданном выходе `tor.exe` в состоянии `connected` — до 3 попыток за 15 минут
       с задержкой 1.5 с; отключаемо для CLI/скриптов.
+      Реализовано в `crates/saya-tor/src/manager.rs` (`RecoveryLimiter`, claim-once обработка выхода).
 - [x] `saya-platform` (Windows): системный прокси WinINET через реестр (`ProxyEnable`, `ProxyServer`,
       `ProxyOverride`, `AutoConfigURL`), резервная копия `state\proxy_backup.json`, восстановление, stale-restore
       при следующем запуске, список исключений (российские домены + локальные адреса + существующие исключения).
