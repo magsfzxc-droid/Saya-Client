@@ -5,7 +5,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Gauge, List, ListItem, Paragraph, Wrap};
 use ratatui::Frame;
-use saya_core::{country_name, APP_NAME, APP_VERSION};
+use saya_core::{country_name, MatchKind, RuleAction, SplitPolicy, APP_NAME, APP_VERSION};
 use saya_daemon::{work_mode_supported, work_mode_unavailable};
 
 use crate::app::{App, Screen, SettingField, WORK_MODES};
@@ -25,6 +25,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         Screen::Main => draw_main(frame, app),
         Screen::ModeSelect => draw_mode_select(frame, app),
         Screen::Settings => draw_settings(frame, app),
+        Screen::Apps => draw_apps(frame, app),
     }
 }
 
@@ -215,7 +216,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         format!("   {}", app.note)
     };
     let text = Line::from(format!(
-        " c-подключить  d-отключить  r-проверить IP  m-режим  s-настройки  p-сист.прокси  q-выход{note}"
+        "c-подкл d-откл r-IP m-режим a-приложения s-настройки p-прокси q-выход{note}"
     ));
     frame.render_widget(
         Paragraph::new(text).style(Style::default().fg(Color::DarkGray)),
@@ -253,6 +254,117 @@ fn draw_mode_select(frame: &mut Frame, app: &App) {
     let mut state = ratatui::widgets::ListState::default();
     state.select(Some(app.mode_index));
     frame.render_stateful_widget(list, area, &mut state);
+}
+
+fn draw_apps(frame: &mut Frame, app: &App) {
+    let area = centered(frame.area(), 86, 70);
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(4),
+            Constraint::Min(6),
+            Constraint::Length(3),
+            Constraint::Length(2),
+        ])
+        .split(area);
+
+    let split = &app.settings.split_tunneling;
+    let policy_desc = match split.policy {
+        SplitPolicy::AllExceptListed => {
+            "all-except-listed — весь трафик через Tor, кроме перечисленных (Direct)"
+        }
+        SplitPolicy::OnlyListed => {
+            "only-listed — только перечисленные через Tor, остальные напрямую (Direct)"
+        }
+    };
+    let policy_text = format!(
+        "Политика: {policy_desc}\nПрименяется в режиме работы tun-split (сейчас: {}).",
+        app.work_mode.as_str()
+    );
+    frame.render_widget(
+        Paragraph::new(policy_text)
+            .wrap(Wrap { trim: false })
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(" Приложения / split tunneling "),
+            ),
+        chunks[0],
+    );
+
+    let items: Vec<ListItem> = if split.rules.is_empty() {
+        vec![ListItem::new(
+            "  (правил нет — всё идёт по политике по умолчанию)",
+        )]
+    } else {
+        split
+            .rules
+            .iter()
+            .map(|rule| {
+                let action = rule.action.as_str();
+                let kind = match rule.match_by {
+                    MatchKind::Path => "путь",
+                    MatchKind::Name => "имя файла",
+                };
+                let style = match rule.action {
+                    RuleAction::Direct => Style::default().fg(Color::Yellow),
+                    RuleAction::Tor => Style::default(),
+                };
+                ListItem::new(format!("{}: [{}] ({kind})", rule.app, action)).style(style)
+            })
+            .collect()
+    };
+    let list = List::new(items)
+        .block(Block::default().borders(Borders::ALL).title(" Правила "))
+        .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+        .highlight_symbol("> ");
+    let mut state = ratatui::widgets::ListState::default();
+    if !split.rules.is_empty() {
+        state.select(Some(app.apps_index.min(split.rules.len() - 1)));
+    }
+    frame.render_stateful_widget(list, chunks[1], &mut state);
+
+    let warning = if let Some(buffer) = &app.apps_input {
+        format!("Путь к exe: {buffer}_")
+    } else if split
+        .rules
+        .iter()
+        .any(|rule| rule.action == RuleAction::Direct)
+    {
+        "Внимание: приложения с действием direct выходят в интернет напрямую, без Tor \
+         (трафик и DNS видны провайдеру и сайту)."
+            .to_owned()
+    } else {
+        "Добавляйте полные пути к exe; правила по имени файла менее безопасны.".to_owned()
+    };
+    let warning_style = if app.apps_input.is_some() {
+        Style::default().fg(Color::Cyan)
+    } else {
+        Style::default().fg(Color::Yellow)
+    };
+    frame.render_widget(
+        Paragraph::new(warning)
+            .wrap(Wrap { trim: false })
+            .style(warning_style)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(" Ввод / предупреждение "),
+            ),
+        chunks[2],
+    );
+
+    let hint = if app.apps_input.is_some() {
+        Line::from("Enter-сохранить  Esc-отмена")
+    } else {
+        Line::from(
+            "a-добавить путь  Space/t-переключить Tor/Direct  d-удалить  p-политика  Esc-назад",
+        )
+    };
+    frame.render_widget(
+        Paragraph::new(hint).style(Style::default().fg(Color::DarkGray)),
+        chunks[3],
+    );
 }
 
 fn draw_settings(frame: &mut Frame, app: &App) {
@@ -470,5 +582,50 @@ mod tests {
         let text = render(&app);
         assert!(text.contains("socks5://"));
         let _ = TorMode::Auto;
+    }
+
+    #[test]
+    fn apps_screen_shows_policy_rules_warnings_and_input() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use saya_core::{AppRule, MatchKind};
+
+        let mut app = App::new(Settings::default(), DaemonState::Idle);
+        app.settings.split_tunneling.rules.push(AppRule {
+            app: r"C:\Apps\direct.exe".into(),
+            action: saya_core::RuleAction::Direct,
+            match_by: MatchKind::Path,
+        });
+        app.screen = Screen::Apps;
+        let text = render(&app);
+        assert!(text.contains("Политика: all-except-listed"));
+        assert!(text.contains(r"C:\Apps\direct.exe"));
+        assert!(text.contains("напрямую, без Tor"));
+        assert!(text.contains("a-добавить путь"));
+
+        // Name rules render with the weaker-match kind.
+        app.settings.split_tunneling.rules.push(AppRule {
+            app: "tool.exe".into(),
+            action: saya_core::RuleAction::Tor,
+            match_by: MatchKind::Name,
+        });
+        assert!(render(&app).contains("имя файла"));
+
+        // Input dialog line.
+        app.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
+        let text = render(&app);
+        assert!(text.contains("Путь к exe: c_"));
+        assert!(text.contains("Enter-сохранить"));
+    }
+
+    #[test]
+    fn mode_select_marks_only_vpn_inbounds_as_unavailable() {
+        let mut app = App::new(Settings::default(), DaemonState::Idle);
+        app.screen = Screen::ModeSelect;
+        let text = render(&app);
+        // tun and tun-split are available, so they have no unavailable suffix.
+        assert!(text.contains("tun-split"));
+        assert!(text.contains("wireguard — WireGuard-вход"));
+        assert!(!text.contains("tun — "));
     }
 }

@@ -4,10 +4,10 @@
 на **Rust**. Сохраняет идею проекта «Воля» (своих серверов нет, только сеть Tor и открытый код), но добавляет
 локальные VPN-режимы и раздельное туннелирование по приложениям.
 
-> Статус: **рабочий прототип (M0–M3)**: ядро Tor, `proxy`, TUI/CLI и полный TUN-туннель (`tun`) реализованы;
-> дальше — `tun-split` (M4), WireGuard/Shadowsocks (M5), упаковка (M6). Ручная матрица TUN на Windows с правами
-> администратора — см. [`docs/TESTING.md`](docs/TESTING.md). Актуальный план — в [`docs/PLAN.md`](docs/PLAN.md),
-> архитектура — в [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+> Статус: **рабочий прототип (M0–M4)**: ядро Tor, `proxy`, `tun`, `tun-split` (правила по приложениям, TUI/CLI)
+> реализованы на уровне кода и автотестов; дальше — WireGuard/Shadowsocks (M5), упаковка (M6). Ручная матрица
+> TUN/tun-split на Windows с правами администратора — см. [`docs/TESTING.md`](docs/TESTING.md) и примечания в
+> [`docs/PLAN.md`](docs/PLAN.md). Архитектура — в [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Возможности (целевые)
 
@@ -75,15 +75,22 @@ cargo run -p saya-tui                # терминальный интерфей
 saya connect                        # подключить Tor в режиме работы из settings.json (по умолчанию proxy)
 saya connect --tor-mode auto        # способ подключения Tor
 saya connect --work-mode tun        # полный TUN-туннель (нужны права администратора и wintun.dll)
+saya connect --work-mode tun-split  # TUN + правила split tunneling по приложениям
 saya connect --no-system-proxy      # не менять системный прокси Windows (режим proxy)
+saya apps list                                        # политика и правила приложений
+saya apps add "C:\Apps\browser.exe" --via direct      # приложение напрямую (в all-except-listed)
+saya apps add work.exe --via tor --by-name            # по имени файла (менее безопасно)
+saya apps remove "C:\Apps\browser.exe"
+saya apps policy only-listed                          # через Tor только перечисленные
 saya status                         # состояние, порты, резервные копии прокси и TUN
 saya disconnect                     # остановить зависшие Tor, восстановить системный прокси и маршруты TUN
 saya restore-proxy                  # восстановить системный прокси из резервной копии
 saya doctor                         # самопроверка окружения, портов, Wintun и восстановление после сбоев
 ```
 
-Планируемые команды следующих этапов (`saya apps ...`, `saya export wireguard|shadowsocks ...`) появятся
-после реализации `tun-split` (M4) и VPN-входов (M5).
+Экран «Приложения» в TUI открывается клавишей `a`; правила сохраняются в `settings.json` и применяются в
+режиме `tun-split`. Планируемые команды следующих этапов (`saya export wireguard|shadowsocks ...`, `saya mode ...`)
+появятся после реализации VPN-входов (M5).
 
 ## Где хранятся данные
 

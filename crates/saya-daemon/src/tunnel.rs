@@ -8,10 +8,11 @@
 
 use std::path::{Path, PathBuf};
 
+use saya_core::SplitTunnelingSettings;
 use saya_platform::PlatformError;
+use saya_tunnel::RuleEventSink;
 
 /// Parameters for starting the TUN tunnel.
-#[derive(Debug, Clone)]
 pub struct TunnelStartContext {
     /// Tor SOCKS5 port the data path connects through.
     pub socks_port: u16,
@@ -19,6 +20,10 @@ pub struct TunnelStartContext {
     pub backup_path: PathBuf,
     /// `%SAYA_HOME%\bin` directory to search for `wintun.dll`.
     pub saya_bin: Option<PathBuf>,
+    /// Split-tunneling configuration (`Some` for `tun-split`, `None` for `tun`).
+    pub split_tunneling: Option<SplitTunnelingSettings>,
+    /// Sink for `RuleMatched` notifications.
+    pub rule_sink: Option<RuleEventSink>,
 }
 
 /// A running tunnel (adapter + data path + route/DNS guard).
@@ -59,9 +64,17 @@ impl TunnelBackend for PlatformTunnel {
             CommandRouteBackend, TunGuard, WintunAdapter, TUN_ADAPTER_NAME, TUN_DNS_ADDRESS,
             TUN_IPV4_ADDRESS, TUN_IPV4_PREFIX,
         };
-        use saya_tunnel::{run_tunnel_with_port, TunnelConfig, TUN_MTU};
+        use saya_tunnel::{run_tunnel_with_options, TunnelConfig, TUN_MTU};
 
-        let dll = locate_wintun_runtime(ctx.saya_bin.as_deref()).ok_or_else(|| {
+        let TunnelStartContext {
+            socks_port: requested_port,
+            backup_path,
+            saya_bin,
+            split_tunneling,
+            rule_sink,
+        } = ctx;
+
+        let dll = locate_wintun_runtime(saya_bin.as_deref()).ok_or_else(|| {
             PlatformError::Other(
                 "wintun.dll не найден: выполните scripts/fetch-wintun.ps1 или задайте SAYA_WINTUN_DLL"
                     .into(),
@@ -80,7 +93,7 @@ impl TunnelBackend for PlatformTunnel {
         let dns = [TUN_DNS_ADDRESS.to_owned()];
         let guard = TunGuard::apply(
             CommandRouteBackend,
-            ctx.backup_path.clone(),
+            backup_path,
             TUN_ADAPTER_NAME,
             &routes,
             &dns,
@@ -92,9 +105,10 @@ impl TunnelBackend for PlatformTunnel {
         })?;
 
         let shutdown = Arc::new(AtomicBool::new(false));
-        let socks_port = Arc::new(AtomicU16::new(ctx.socks_port));
+        let socks_port = Arc::new(AtomicU16::new(requested_port));
         let config = TunnelConfig {
-            socks_port: ctx.socks_port,
+            socks_port: requested_port,
+            split_tunneling,
             ..TunnelConfig::default()
         };
         let port_thread = Arc::clone(&socks_port);
@@ -102,8 +116,13 @@ impl TunnelBackend for PlatformTunnel {
         let thread = thread::Builder::new()
             .name("saya-tun".to_owned())
             .spawn(move || {
-                let _ =
-                    run_tunnel_with_port(Box::new(device), config, port_thread, shutdown_thread);
+                let _ = run_tunnel_with_options(
+                    Box::new(device),
+                    config,
+                    port_thread,
+                    shutdown_thread,
+                    rule_sink,
+                );
             })
             .map_err(PlatformError::Io)?;
 

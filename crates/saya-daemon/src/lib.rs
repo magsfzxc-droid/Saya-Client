@@ -41,16 +41,13 @@ pub enum DaemonError {
 /// `proxy` (M2) and `tun` (M3) are implemented; `tun-split` and the VPN
 /// inbounds arrive in later milestones.
 pub const fn work_mode_supported(mode: WorkMode) -> bool {
-    matches!(mode, WorkMode::Proxy | WorkMode::Tun)
+    matches!(mode, WorkMode::Proxy | WorkMode::Tun | WorkMode::TunSplit)
 }
 
 /// Human-readable reason a mode is unavailable.
 pub fn work_mode_unavailable(mode: WorkMode) -> String {
     match mode {
-        WorkMode::Proxy | WorkMode::Tun => String::new(),
-        WorkMode::TunSplit => {
-            "Режим TUN с раздельным туннелированием будет добавлен в следующих версиях.".to_owned()
-        }
+        WorkMode::Proxy | WorkMode::Tun | WorkMode::TunSplit => String::new(),
         WorkMode::Wireguard => "WireGuard-вход будет добавлен в следующих версиях.".to_owned(),
         WorkMode::Shadowsocks => "Shadowsocks-вход будет добавлен в следующих версиях.".to_owned(),
     }
@@ -292,7 +289,7 @@ impl SayaDaemon {
         self.update_settings(settings)
     }
 
-    /// Switch the work mode (`proxy` and `tun` are available).
+    /// Switch the work mode (`proxy`, `tun` and `tun-split` are available).
     pub fn set_work_mode(&self, mode: WorkMode) -> Result<(), DaemonError> {
         if !work_mode_supported(mode) {
             return Err(DaemonError::Unsupported(work_mode_unavailable(mode)));
@@ -304,6 +301,7 @@ impl SayaDaemon {
 
     /// Validate, persist and apply a full settings snapshot.
     pub fn update_settings(&self, settings: Settings) -> Result<(), DaemonError> {
+        let previous = self.settings();
         let settings = sanitize(settings);
         settings.validate()?;
         settings.save(&self.shared.paths.settings_file())?;
@@ -319,28 +317,39 @@ impl SayaDaemon {
             || self.system_proxy_active()
             || self.tunnel_active();
         if connected {
-            if settings.work_mode == WorkMode::Proxy {
-                stop_tunnel(&self.shared);
-                if settings.system_proxy {
-                    self.enable_proxy_if_needed();
-                } else {
+            // Changing TUN mode or split rules requires rebuilding the data
+            // path so the new policy takes effect immediately.
+            let tunnel_changed = previous.work_mode != settings.work_mode
+                || previous.split_tunneling != settings.split_tunneling;
+            match settings.work_mode {
+                WorkMode::Proxy => {
+                    stop_tunnel(&self.shared);
+                    if settings.system_proxy {
+                        self.enable_proxy_if_needed();
+                    } else {
+                        self.restore_proxy();
+                    }
+                }
+                mode if mode.requires_tun() => {
                     self.restore_proxy();
+                    if tunnel_changed {
+                        stop_tunnel(&self.shared);
+                    }
+                    if let Err(err) = start_tunnel_if_needed(&self.shared, &settings) {
+                        emit_log(
+                            &self.shared,
+                            LogLevel::Error,
+                            format!(
+                                "Не удалось запустить TUN-туннель: {err}. Подключение будет остановлено."
+                            ),
+                        );
+                        self.manager.disconnect();
+                    }
                 }
-            } else if settings.work_mode.requires_tun() {
-                self.restore_proxy();
-                if let Err(err) = start_tunnel_if_needed(&self.shared, &settings) {
-                    emit_log(
-                        &self.shared,
-                        LogLevel::Error,
-                        format!(
-                            "Не удалось запустить TUN-туннель: {err}. Подключение будет остановлено."
-                        ),
-                    );
-                    self.manager.disconnect();
+                _ => {
+                    self.restore_proxy();
+                    stop_tunnel(&self.shared);
                 }
-            } else {
-                self.restore_proxy();
-                stop_tunnel(&self.shared);
             }
         }
         Ok(())
@@ -393,7 +402,7 @@ fn emit_log(shared: &DaemonShared, level: LogLevel, text: String) {
 
 /// Shared event handler: forwards events and applies system-proxy / TUN
 /// guard side effects.
-fn on_event(shared: &DaemonShared, manager: &TorManager, event: DaemonEvent) {
+fn on_event(shared: &Arc<DaemonShared>, manager: &TorManager, event: DaemonEvent) {
     let state_change = match &event {
         DaemonEvent::StateChanged { state, .. } => Some(*state),
         _ => None,
@@ -486,7 +495,7 @@ fn on_event(shared: &DaemonShared, manager: &TorManager, event: DaemonEvent) {
 }
 
 fn start_tunnel_if_needed(
-    shared: &DaemonShared,
+    shared: &Arc<DaemonShared>,
     settings: &Settings,
 ) -> Result<bool, PlatformError> {
     if !settings.work_mode.requires_tun() {
@@ -508,10 +517,28 @@ fn start_tunnel_if_needed(
         handle.set_socks_port(ports.socks);
         return Ok(false);
     }
+    let split_tunneling =
+        (settings.work_mode == WorkMode::TunSplit).then(|| settings.split_tunneling.clone());
+    let rule_sink: Option<saya_tunnel::RuleEventSink> = split_tunneling.as_ref().map(|_| {
+        let weak = Arc::downgrade(shared);
+        Arc::new(move |event: saya_tunnel::RuleMatchEvent| {
+            if let Some(shared) = weak.upgrade() {
+                forward(
+                    &shared,
+                    &DaemonEvent::RuleMatched {
+                        process: event.process,
+                        action: event.action,
+                    },
+                );
+            }
+        }) as saya_tunnel::RuleEventSink
+    });
     let ctx = TunnelStartContext {
         socks_port: ports.socks,
         backup_path: shared.paths.tun_backup_file(),
         saya_bin: Some(shared.paths.bin_dir()),
+        split_tunneling,
+        rule_sink,
     };
     let handle = shared.tunnel.start(ctx)?;
     *slot = Some(handle);
@@ -646,6 +673,9 @@ mod tests {
         starts: Mutex<Vec<u16>>,
         stops: Mutex<Vec<u16>>,
         set_ports: Mutex<Vec<u16>>,
+        split_seen: AtomicBool,
+        rule_sink_seen: AtomicBool,
+        emit_rule_event: AtomicBool,
     }
 
     struct FakeTunnel(Arc<FakeTunnelState>);
@@ -673,13 +703,31 @@ mod tests {
         }
 
         fn start(&self, ctx: TunnelStartContext) -> Result<Box<dyn TunnelHandle>, PlatformError> {
+            let TunnelStartContext {
+                socks_port,
+                split_tunneling,
+                rule_sink,
+                ..
+            } = ctx;
             if self.0.fail_start.load(Ordering::SeqCst) {
                 return Err(PlatformError::Other("fake tunnel failure".into()));
             }
-            self.0.starts.lock().unwrap().push(ctx.socks_port);
+            if split_tunneling.is_some() {
+                self.0.split_seen.store(true, Ordering::SeqCst);
+            }
+            if let Some(sink) = rule_sink {
+                self.0.rule_sink_seen.store(true, Ordering::SeqCst);
+                if self.0.emit_rule_event.load(Ordering::SeqCst) {
+                    sink(saya_tunnel::RuleMatchEvent {
+                        process: "C:\\Apps\\test.exe".into(),
+                        action: saya_core::RuleAction::Direct,
+                    });
+                }
+            }
+            self.0.starts.lock().unwrap().push(socks_port);
             Ok(Box::new(FakeTunnelHandle {
                 state: Arc::clone(&self.0),
-                socks_port: ctx.socks_port,
+                socks_port,
             }))
         }
     }
@@ -739,14 +787,16 @@ mod tests {
     }
 
     #[test]
-    fn work_mode_gating_allows_proxy_and_tun() {
+    fn work_mode_gating_allows_proxy_tun_and_tun_split() {
         assert!(work_mode_supported(WorkMode::Proxy));
         assert!(work_mode_supported(WorkMode::Tun));
-        assert!(!work_mode_supported(WorkMode::TunSplit));
+        assert!(work_mode_supported(WorkMode::TunSplit));
         assert!(!work_mode_supported(WorkMode::Wireguard));
         assert!(!work_mode_supported(WorkMode::Shadowsocks));
-        assert!(work_mode_unavailable(WorkMode::Tun).is_empty());
-        assert!(work_mode_unavailable(WorkMode::TunSplit).contains("TUN"));
+        for mode in [WorkMode::Proxy, WorkMode::Tun, WorkMode::TunSplit] {
+            assert!(work_mode_unavailable(mode).is_empty());
+        }
+        assert!(work_mode_unavailable(WorkMode::Wireguard).contains("WireGuard"));
     }
 
     #[test]
@@ -773,10 +823,84 @@ mod tests {
     #[test]
     fn set_work_mode_rejects_unimplemented() {
         let (_dir, daemon, _proxy) = daemon_with_fake(true, Settings::default());
-        let err = daemon.set_work_mode(WorkMode::TunSplit).unwrap_err();
+        let err = daemon.set_work_mode(WorkMode::Wireguard).unwrap_err();
         assert!(matches!(err, DaemonError::Unsupported(_)));
         assert_eq!(daemon.settings().work_mode, WorkMode::Proxy);
         daemon.set_work_mode(WorkMode::Proxy).unwrap();
+    }
+
+    fn tun_split_settings() -> Settings {
+        Settings {
+            work_mode: WorkMode::TunSplit,
+            split_tunneling: saya_core::SplitTunnelingSettings {
+                policy: saya_core::SplitPolicy::AllExceptListed,
+                rules: vec![saya_core::AppRule {
+                    app: r"C:\Apps\direct.exe".into(),
+                    action: saya_core::RuleAction::Direct,
+                    match_by: saya_core::MatchKind::Path,
+                }],
+            },
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn tun_split_passes_policy_and_forwards_rule_matched_events() {
+        let (_dir, daemon, proxy, tunnel) = daemon_with_all(true, tun_split_settings());
+        tunnel.emit_rule_event.store(true, Ordering::SeqCst);
+        let rx = daemon.subscribe();
+        let _initial = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+
+        daemon.deliver(ports_event(9150));
+        daemon.deliver(DaemonEvent::StateChanged {
+            state: DaemonState::Connected,
+            message: String::new(),
+            hints: vec![],
+        });
+        assert!(daemon.tunnel_active());
+        assert!(tunnel.split_seen.load(Ordering::SeqCst));
+        assert!(tunnel.rule_sink_seen.load(Ordering::SeqCst));
+        assert!(!daemon.system_proxy_active());
+        assert!(proxy.enabled.lock().unwrap().is_empty());
+
+        let mut rule_event = None;
+        while let Ok(event) = rx.try_recv() {
+            if let DaemonEvent::RuleMatched { process, action } = event {
+                rule_event = Some((process, action));
+            }
+        }
+        assert_eq!(
+            rule_event,
+            Some((
+                r"C:\Apps\test.exe".to_owned(),
+                saya_core::RuleAction::Direct
+            ))
+        );
+    }
+
+    #[test]
+    fn changing_split_rules_restarts_active_tunnel() {
+        let (_dir, daemon, _proxy, tunnel) = daemon_with_all(true, tun_split_settings());
+        daemon.deliver(ports_event(9150));
+        daemon.deliver(DaemonEvent::StateChanged {
+            state: DaemonState::Connected,
+            message: String::new(),
+            hints: vec![],
+        });
+        assert_eq!(*tunnel.starts.lock().unwrap(), vec![9150]);
+
+        // Changing the policy/rule set rebuilds the data path.
+        let mut settings = daemon.settings();
+        settings.split_tunneling.policy = saya_core::SplitPolicy::OnlyListed;
+        daemon.update_settings(settings).unwrap();
+        assert_eq!(*tunnel.starts.lock().unwrap(), vec![9150, 9150]);
+        assert_eq!(*tunnel.stops.lock().unwrap(), vec![9150]);
+        assert!(daemon.tunnel_active());
+
+        // Saving identical settings does not restart the tunnel.
+        let settings = daemon.settings();
+        daemon.update_settings(settings).unwrap();
+        assert_eq!(*tunnel.starts.lock().unwrap(), vec![9150, 9150]);
     }
 
     #[test]

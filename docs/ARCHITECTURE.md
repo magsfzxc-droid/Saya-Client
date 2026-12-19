@@ -233,8 +233,19 @@
 
 Определение PID: на Windows `GetExtendedTcpTable(TCP_TABLE_OWNER_PID_ALL)` по локальному адресу/порту
 клиента; для UDP — `GetExtendedUdpTable`. Для каждого нового потока ищется владелец; если не найден — политика
-по умолчанию (безопасный вариант для `OnlyListed` — Direct, для `AllExceptListed` — Tor; задокументировать).
-Кэш `flow → pid` живёт до закрытия потока.
+по умолчанию (безопасный вариант для `OnlyListed` — Direct, для `AllExceptListed` — Tor; задокументировано в
+`PROTOCOLS.md`). Кэш `flow → pid` живёт до закрытия потока (поле `Conn` в `saya-tunnel/src/runtime.rs`).
+
+Реализация:
+
+- `saya-daemon` запускает `PlatformTunnel` с `TunnelConfig::split_tunneling = Some(settings.split_tunneling)`
+  для `WorkMode::TunSplit` и передаёт `RuleEventSink` (слабый указатель на `DaemonShared`), который
+  транслирует `RuleMatchEvent` в `DaemonEvent::RuleMatched { process, action }` — без доменов и IP назначения.
+- Изменение правил/политики при активном туннеле пересоздаёт туннель (`update_settings` → stop + start), чтобы
+  новая политика применилась сразу; сохранение тех же настроек туннель не перезапускает.
+- TUI: экран «Приложения» (`a` на главном экране): политика (`p`), список правил с выделением, добавление
+  полного пути (`a` — диалог ввода), переключение Tor/Direct (`Space`/`t`), удаление (`d`/`Delete`),
+  предупреждения о Direct и name-правилах. CLI: `saya apps list|add|remove|policy`.
 
 ### 6.4 `wireguard`
 

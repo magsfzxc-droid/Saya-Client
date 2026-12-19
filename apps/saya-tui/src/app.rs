@@ -3,7 +3,10 @@
 use std::collections::VecDeque;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use saya_core::{DaemonEvent, DaemonState, LogLevel, Settings, TorMode, WorkMode};
+use saya_core::{
+    AppRule, DaemonEvent, DaemonState, LogLevel, MatchKind, RuleAction, Settings, SplitPolicy,
+    TorMode, WorkMode,
+};
 use saya_daemon::{work_mode_supported, work_mode_unavailable};
 use saya_net::TorPorts;
 
@@ -25,6 +28,7 @@ pub enum Screen {
     Main,
     ModeSelect,
     Settings,
+    Apps,
 }
 
 /// What the main loop should do after a key press.
@@ -146,6 +150,10 @@ pub struct App {
     pub settings_index: usize,
     /// Field currently being edited and its working buffer.
     pub editing: Option<(SettingField, String)>,
+    /// Selected split-tunneling rule on the Apps screen.
+    pub apps_index: usize,
+    /// Path input buffer while adding an application rule.
+    pub apps_input: Option<String>,
     /// Transient status note (errors, confirmations).
     pub note: String,
 }
@@ -174,6 +182,8 @@ impl App {
             settings,
             settings_index: 0,
             editing: None,
+            apps_index: 0,
+            apps_input: None,
             note: String::new(),
         }
     }
@@ -270,6 +280,9 @@ impl App {
             DaemonEvent::Log { level, text, .. } => {
                 self.push_log(format!("[{}] {text}", level_ru(level)));
             }
+            DaemonEvent::RuleMatched { process, action } => {
+                self.push_log(format!("[правило] {process} → {}", action.as_str()));
+            }
             _ => {}
         }
     }
@@ -286,6 +299,7 @@ impl App {
             Screen::Main => self.on_key_main(key),
             Screen::ModeSelect => self.on_key_mode_select(key),
             Screen::Settings => self.on_key_settings(key),
+            Screen::Apps => self.on_key_apps(key),
         }
     }
 
@@ -318,6 +332,12 @@ impl App {
             KeyCode::Char('s') => {
                 self.screen = Screen::Settings;
                 self.settings_index = 0;
+                UiAction::None
+            }
+            KeyCode::Char('a') => {
+                self.screen = Screen::Apps;
+                self.apps_index = 0;
+                self.apps_input = None;
                 UiAction::None
             }
             KeyCode::Char('p') => {
@@ -519,6 +539,111 @@ impl App {
             SettingField::UpstreamProxy | SettingField::CustomBridges => {}
         }
     }
+
+    fn on_key_apps(&mut self, key: KeyEvent) -> UiAction {
+        if let Some(mut buffer) = self.apps_input.take() {
+            match key.code {
+                KeyCode::Esc => return UiAction::None,
+                KeyCode::Enter => {
+                    let app = buffer.trim().to_owned();
+                    if app.is_empty() {
+                        self.note = "Путь к exe не может быть пустым.".into();
+                        self.apps_input = Some(buffer);
+                        return UiAction::None;
+                    }
+                    let action = new_rule_action(self.settings.split_tunneling.policy);
+                    let key = app.replace('/', "\\").to_ascii_lowercase();
+                    self.settings.split_tunneling.rules.retain(|rule| {
+                        !(rule.match_by == MatchKind::Path
+                            && rule.app.replace('/', "\\").to_ascii_lowercase() == key)
+                    });
+                    self.settings.split_tunneling.rules.push(AppRule {
+                        app,
+                        action,
+                        match_by: MatchKind::Path,
+                    });
+                    self.settings.sanitize();
+                    self.apps_index = self.settings.split_tunneling.rules.len().saturating_sub(1);
+                    self.note =
+                        "Правило добавлено; оно применяется в режиме работы tun-split.".into();
+                    return UiAction::SaveSettings;
+                }
+                KeyCode::Backspace => {
+                    buffer.pop();
+                    self.apps_input = Some(buffer);
+                    return UiAction::None;
+                }
+                KeyCode::Char(ch) => {
+                    buffer.push(ch);
+                    self.apps_input = Some(buffer);
+                    return UiAction::None;
+                }
+                _ => {
+                    self.apps_input = Some(buffer);
+                    return UiAction::None;
+                }
+            }
+        }
+        match key.code {
+            KeyCode::Esc => {
+                self.screen = Screen::Main;
+                UiAction::None
+            }
+            KeyCode::Up => {
+                self.apps_index = self.apps_index.saturating_sub(1);
+                UiAction::None
+            }
+            KeyCode::Down => {
+                let max = self.settings.split_tunneling.rules.len().saturating_sub(1);
+                if self.apps_index < max {
+                    self.apps_index += 1;
+                }
+                UiAction::None
+            }
+            KeyCode::Char('a') => {
+                self.apps_input = Some(String::new());
+                UiAction::None
+            }
+            KeyCode::Char('p') => {
+                self.settings.split_tunneling.policy = match self.settings.split_tunneling.policy {
+                    SplitPolicy::AllExceptListed => SplitPolicy::OnlyListed,
+                    SplitPolicy::OnlyListed => SplitPolicy::AllExceptListed,
+                };
+                UiAction::SaveSettings
+            }
+            KeyCode::Char(' ') | KeyCode::Char('t') => {
+                let Some(rule) = self.settings.split_tunneling.rules.get_mut(self.apps_index)
+                else {
+                    return UiAction::None;
+                };
+                rule.action = match rule.action {
+                    RuleAction::Tor => RuleAction::Direct,
+                    RuleAction::Direct => RuleAction::Tor,
+                };
+                UiAction::SaveSettings
+            }
+            KeyCode::Char('d') | KeyCode::Delete => {
+                if self.apps_index >= self.settings.split_tunneling.rules.len() {
+                    return UiAction::None;
+                }
+                self.settings.split_tunneling.rules.remove(self.apps_index);
+                if self.apps_index >= self.settings.split_tunneling.rules.len() {
+                    self.apps_index = self.settings.split_tunneling.rules.len().saturating_sub(1);
+                }
+                UiAction::SaveSettings
+            }
+            _ => UiAction::None,
+        }
+    }
+}
+
+/// Default action for a newly added rule: the opposite of the policy default
+/// (adding an application usually means making it an exception).
+fn new_rule_action(policy: SplitPolicy) -> RuleAction {
+    match policy {
+        SplitPolicy::AllExceptListed => RuleAction::Direct,
+        SplitPolicy::OnlyListed => RuleAction::Tor,
+    }
 }
 
 fn step_port(port: u16, delta: i32) -> u16 {
@@ -603,12 +728,22 @@ mod tests {
     }
 
     #[test]
-    fn mode_select_rejects_unavailable_mode() {
+    fn mode_select_allows_tun_split() {
         let mut app = make_app();
         app.screen = Screen::ModeSelect;
         app.mode_index = 2; // TunSplit
+        assert_eq!(app.on_key(key(KeyCode::Enter)), UiAction::SaveSettings);
+        assert_eq!(app.work_mode, WorkMode::TunSplit);
+        assert_eq!(app.screen, Screen::Main);
+    }
+
+    #[test]
+    fn mode_select_rejects_unavailable_mode() {
+        let mut app = make_app();
+        app.screen = Screen::ModeSelect;
+        app.mode_index = 3; // Wireguard
         assert_eq!(app.on_key(key(KeyCode::Enter)), UiAction::None);
-        assert!(app.note.contains("TUN"));
+        assert!(app.note.contains("WireGuard"));
         assert_eq!(app.work_mode, WorkMode::Proxy);
         assert_eq!(app.screen, Screen::ModeSelect);
     }
@@ -714,5 +849,88 @@ mod tests {
         assert_eq!(attempt.index, 2);
         assert_eq!(attempt.total, 3);
         assert!(attempt.via_local);
+    }
+
+    #[test]
+    fn apps_screen_adds_toggles_and_removes_rules() {
+        let mut app = make_app();
+        app.on_key(key(KeyCode::Char('a')));
+        assert_eq!(app.screen, Screen::Apps);
+
+        // Add a path via the input dialog.
+        app.on_key(key(KeyCode::Char('a')));
+        assert!(app.apps_input.is_some());
+        for ch in r"C:\Apps\browser.exe".chars() {
+            app.on_key(key(KeyCode::Char(ch)));
+        }
+        app.on_key(key(KeyCode::Backspace));
+        app.on_key(key(KeyCode::Char('e')));
+        assert_eq!(app.on_key(key(KeyCode::Enter)), UiAction::SaveSettings);
+        assert_eq!(app.settings.split_tunneling.rules.len(), 1);
+        let rule = &app.settings.split_tunneling.rules[0];
+        assert_eq!(rule.app, r"C:\Apps\browser.exe");
+        assert_eq!(rule.match_by, MatchKind::Path);
+        // all-except-listed default is Tor, so a new rule defaults to Direct.
+        assert_eq!(rule.action, RuleAction::Direct);
+
+        // Toggle the rule action to Tor and back.
+        assert_eq!(app.on_key(key(KeyCode::Char(' '))), UiAction::SaveSettings);
+        assert_eq!(
+            app.settings.split_tunneling.rules[0].action,
+            RuleAction::Tor
+        );
+        assert_eq!(app.on_key(key(KeyCode::Char('t'))), UiAction::SaveSettings);
+        assert_eq!(
+            app.settings.split_tunneling.rules[0].action,
+            RuleAction::Direct
+        );
+
+        // Toggle the policy: new rules for only-listed default to Tor.
+        assert_eq!(app.on_key(key(KeyCode::Char('p'))), UiAction::SaveSettings);
+        assert_eq!(app.settings.split_tunneling.policy, SplitPolicy::OnlyListed);
+        app.on_key(key(KeyCode::Char('a')));
+        for ch in r"C:\Apps\work.exe".chars() {
+            app.on_key(key(KeyCode::Char(ch)));
+        }
+        app.on_key(key(KeyCode::Enter));
+        assert_eq!(app.settings.split_tunneling.rules.len(), 2);
+        assert_eq!(
+            app.settings.split_tunneling.rules[1].action,
+            RuleAction::Tor
+        );
+
+        // Remove the selected rule.
+        assert_eq!(app.on_key(key(KeyCode::Char('d'))), UiAction::SaveSettings);
+        assert_eq!(app.settings.split_tunneling.rules.len(), 1);
+
+        // Escape returns to the main screen.
+        app.on_key(key(KeyCode::Esc));
+        assert_eq!(app.screen, Screen::Main);
+    }
+
+    #[test]
+    fn apps_input_escape_cancels_and_empty_path_is_rejected() {
+        let mut app = make_app();
+        app.screen = Screen::Apps;
+        app.on_key(key(KeyCode::Char('a')));
+        assert_eq!(app.on_key(key(KeyCode::Enter)), UiAction::None);
+        assert!(app.note.contains("не может быть пустым"));
+        app.on_key(key(KeyCode::Char('x')));
+        assert_eq!(app.on_key(key(KeyCode::Esc)), UiAction::None);
+        assert!(app.apps_input.is_none());
+        assert_eq!(app.screen, Screen::Apps);
+        assert!(app.settings.split_tunneling.rules.is_empty());
+    }
+
+    #[test]
+    fn rule_matched_event_is_added_to_log_without_domains() {
+        let mut app = make_app();
+        app.on_event(DaemonEvent::RuleMatched {
+            process: r"C:\Apps\direct.exe".into(),
+            action: RuleAction::Direct,
+        });
+        let line = app.log.back().unwrap();
+        assert!(line.contains("direct.exe"));
+        assert!(line.contains("direct"));
     }
 }

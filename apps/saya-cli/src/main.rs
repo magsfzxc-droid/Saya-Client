@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use saya_core::{
-    country_name, AppPaths, DaemonEvent, DaemonState, LogLevel, Settings, TorMode, WorkMode,
-    APP_NAME, APP_VERSION,
+    country_name, AppPaths, AppRule, DaemonEvent, DaemonState, LogLevel, MatchKind, RuleAction,
+    Settings, SplitPolicy, TorMode, WorkMode, APP_NAME, APP_VERSION,
 };
 use saya_daemon::SayaDaemon;
 use saya_net::{allocate_ports, local_port_is_open, TorPorts};
@@ -47,6 +47,62 @@ enum Commands {
     Doctor,
     /// Восстановить настройки системного прокси из резервной копии
     RestoreProxy,
+    /// Правила раздельного туннелирования по приложениям (режим tun-split)
+    Apps(AppsArgs),
+}
+
+#[derive(clap::Args, Debug)]
+struct AppsArgs {
+    #[command(subcommand)]
+    command: AppsCommand,
+}
+
+#[derive(Subcommand, Debug)]
+enum AppsCommand {
+    /// Показать политику и список правил
+    List,
+    /// Добавить или обновить правило для приложения
+    Add {
+        /// Полный путь к exe (или имя файла с --by-name)
+        app: String,
+        /// Маршрут приложения: tor или direct
+        #[arg(long, value_parser = parse_action_cli, default_value = "direct")]
+        via: RuleAction,
+        /// Сопоставлять по имени файла (менее безопасно)
+        #[arg(long)]
+        by_name: bool,
+    },
+    /// Удалить правило по приложению
+    Remove {
+        /// Путь или имя, указанные при добавлении правила
+        app: String,
+    },
+    /// Установить политику по умолчанию
+    Policy {
+        /// all-except-listed или only-listed
+        #[arg(value_parser = parse_policy_cli)]
+        policy: SplitPolicy,
+    },
+}
+
+fn parse_action_cli(value: &str) -> Result<RuleAction, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "tor" => Ok(RuleAction::Tor),
+        "direct" => Ok(RuleAction::Direct),
+        other => Err(format!(
+            "неизвестное действие «{other}» (допустимы tor, direct)"
+        )),
+    }
+}
+
+fn parse_policy_cli(value: &str) -> Result<SplitPolicy, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "all-except-listed" => Ok(SplitPolicy::AllExceptListed),
+        "only-listed" => Ok(SplitPolicy::OnlyListed),
+        other => Err(format!(
+            "неизвестная политика «{other}» (допустимы all-except-listed, only-listed)"
+        )),
+    }
 }
 
 #[derive(clap::Args, Debug)]
@@ -76,8 +132,9 @@ fn parse_work_mode_cli(value: &str) -> Result<WorkMode, String> {
     match value {
         "proxy" => Ok(WorkMode::Proxy),
         "tun" => Ok(WorkMode::Tun),
+        "tun-split" => Ok(WorkMode::TunSplit),
         other => Err(format!(
-            "неизвестный режим работы «{other}» (допустимы proxy, tun)"
+            "неизвестный режим работы «{other}» (допустимы proxy, tun, tun-split)"
         )),
     }
 }
@@ -741,6 +798,209 @@ fn run_restore_proxy(paths: &AppPaths) -> i32 {
     0
 }
 
+// ------------------------------------------------------------ apps / split
+
+fn normalize_app_key(app: &str) -> String {
+    app.trim().replace('/', "\\").to_ascii_lowercase()
+}
+
+/// Add or replace a rule for `app`; returns `true` when an existing rule with
+/// the same application and match kind was replaced.
+fn apps_add_rule(
+    settings: &mut Settings,
+    app: &str,
+    action: RuleAction,
+    match_by: MatchKind,
+) -> Result<bool, String> {
+    let app = app.trim();
+    if app.is_empty() {
+        return Err("путь или имя приложения не может быть пустым".into());
+    }
+    if match_by == MatchKind::Name && app.contains(['/', '\\']) {
+        return Err(
+            "правило по имени файла не должно содержать путь; укажите только имя (например, app.exe)"
+                .into(),
+        );
+    }
+    let key = normalize_app_key(app);
+    let before = settings.split_tunneling.rules.len();
+    settings
+        .split_tunneling
+        .rules
+        .retain(|rule| !(rule.match_by == match_by && normalize_app_key(&rule.app) == key));
+    let replaced = settings.split_tunneling.rules.len() < before;
+    settings.split_tunneling.rules.push(AppRule {
+        app: app.to_owned(),
+        action,
+        match_by,
+    });
+    Ok(replaced)
+}
+
+/// Remove all rules whose application matches `app` (case-insensitive).
+fn apps_remove_rule(settings: &mut Settings, app: &str) -> usize {
+    let key = normalize_app_key(app);
+    if key.is_empty() {
+        return 0;
+    }
+    let before = settings.split_tunneling.rules.len();
+    settings
+        .split_tunneling
+        .rules
+        .retain(|rule| normalize_app_key(&rule.app) != key);
+    before - settings.split_tunneling.rules.len()
+}
+
+fn format_apps(settings: &Settings) -> String {
+    let split = &settings.split_tunneling;
+    let mut out = String::new();
+    let policy_desc = match split.policy {
+        SplitPolicy::AllExceptListed => {
+            "весь трафик через Tor, кроме перечисленных приложений (Direct)"
+        }
+        SplitPolicy::OnlyListed => {
+            "только перечисленные приложения через Tor, остальные — напрямую (Direct)"
+        }
+    };
+    out.push_str(&format!(
+        "Политика: {} — {}\n",
+        split.policy.as_str(),
+        policy_desc
+    ));
+    out.push_str(&format!("Правила ({}):\n", split.rules.len()));
+    if split.rules.is_empty() {
+        out.push_str("  (нет правил)\n");
+    }
+    for (index, rule) in split.rules.iter().enumerate() {
+        let match_label = match rule.match_by {
+            MatchKind::Path => "путь",
+            MatchKind::Name => "имя файла",
+        };
+        out.push_str(&format!(
+            "  {}. [{}] {} ({match_label})\n",
+            index + 1,
+            rule.action.as_str(),
+            rule.app
+        ));
+    }
+    if split
+        .rules
+        .iter()
+        .any(|rule| rule.action == RuleAction::Direct)
+    {
+        out.push_str(
+            "\nВнимание: приложения с действием direct выходят в интернет напрямую, без Tor \
+             (трафик и DNS видны провайдеру и сайту).\n",
+        );
+    }
+    if split
+        .rules
+        .iter()
+        .any(|rule| rule.match_by == MatchKind::Name)
+    {
+        out.push_str(
+            "\nВнимание: правила по имени файла менее безопасны — одноимённая программа из другого \
+             каталога тоже попадёт под правило. Указывайте полный путь к exe.\n",
+        );
+    }
+    out
+}
+
+fn format_apps_mode_note(settings: &Settings) -> Option<String> {
+    (settings.work_mode != WorkMode::TunSplit).then(|| {
+        format!(
+            "Примечание: правила применяются в режиме работы tun-split (сейчас: {}).",
+            settings.work_mode.as_str()
+        )
+    })
+}
+
+fn run_apps(paths: &AppPaths, args: AppsArgs) -> i32 {
+    let mut settings = Settings::load(&paths.settings_file()).unwrap_or_default();
+    match args.command {
+        AppsCommand::List => {
+            print!("{}", format_apps(&settings));
+            if let Some(note) = format_apps_mode_note(&settings) {
+                println!("\n{note}");
+            }
+            0
+        }
+        AppsCommand::Add { app, via, by_name } => {
+            let match_by = if by_name {
+                MatchKind::Name
+            } else {
+                MatchKind::Path
+            };
+            match apps_add_rule(&mut settings, &app, via, match_by) {
+                Ok(replaced) => {
+                    settings.sanitize();
+                    if let Err(err) = settings.save(&paths.settings_file()) {
+                        println!("[ошибка] Не удалось сохранить настройки: {err}");
+                        return 1;
+                    }
+                    println!(
+                        "[ок] Правило {}: {} → {} ({})",
+                        if replaced {
+                            "обновлено"
+                        } else {
+                            "добавлено"
+                        },
+                        app.trim(),
+                        via.as_str(),
+                        if by_name {
+                            "имя файла"
+                        } else {
+                            "путь"
+                        }
+                    );
+                    if by_name {
+                        println!(
+                            "[вним] Сопоставление по имени файла менее безопасно: одноимённая \
+                             программа из другого каталога тоже попадёт под правило."
+                        );
+                    }
+                    if via == RuleAction::Direct {
+                        println!("[вним] Приложение будет выходить в интернет напрямую, без Tor.");
+                    }
+                    if let Some(note) = format_apps_mode_note(&settings) {
+                        println!("{note}");
+                    }
+                    0
+                }
+                Err(message) => {
+                    println!("[ошибка] {message}");
+                    2
+                }
+            }
+        }
+        AppsCommand::Remove { app } => {
+            let removed = apps_remove_rule(&mut settings, &app);
+            if removed == 0 {
+                println!("Правило не найдено: {}", app.trim());
+                return 1;
+            }
+            if let Err(err) = settings.save(&paths.settings_file()) {
+                println!("[ошибка] Не удалось сохранить настройки: {err}");
+                return 1;
+            }
+            println!("[ок] Удалено правил: {removed}.");
+            0
+        }
+        AppsCommand::Policy { policy } => {
+            settings.split_tunneling.policy = policy;
+            if let Err(err) = settings.save(&paths.settings_file()) {
+                println!("[ошибка] Не удалось сохранить настройки: {err}");
+                return 1;
+            }
+            println!("[ок] Политика: {}", policy.as_str());
+            if let Some(note) = format_apps_mode_note(&settings) {
+                println!("{note}");
+            }
+            0
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let paths = AppPaths::from_env();
@@ -753,6 +1013,7 @@ fn main() -> ExitCode {
         Commands::Disconnect => run_disconnect(&paths),
         Commands::Doctor => run_doctor(&paths),
         Commands::RestoreProxy => run_restore_proxy(&paths),
+        Commands::Apps(args) => run_apps(&paths, args),
     };
     ExitCode::from(code as u8)
 }
@@ -844,7 +1105,10 @@ mod tests {
     fn work_mode_parser_accepts_proxy_and_tun() {
         assert_eq!(parse_work_mode_cli("proxy").unwrap(), WorkMode::Proxy);
         assert_eq!(parse_work_mode_cli("tun").unwrap(), WorkMode::Tun);
-        assert!(parse_work_mode_cli("tun-split").is_err());
+        assert_eq!(
+            parse_work_mode_cli("tun-split").unwrap(),
+            WorkMode::TunSplit
+        );
         assert!(parse_work_mode_cli("wireguard").is_err());
         let cli = Cli::try_parse_from(["saya", "connect", "--work-mode", "tun"]).unwrap();
         match cli.command {
@@ -1012,5 +1276,160 @@ mod tests {
             note: "ок".into(),
         }];
         assert!(format_doctor("/home", &ok_rows).ends_with("Итог: всё готово к работе.\n"));
+    }
+
+    #[test]
+    fn apps_parsers_accept_documented_values() {
+        assert_eq!(parse_action_cli("tor").unwrap(), RuleAction::Tor);
+        assert_eq!(parse_action_cli("DIRECT").unwrap(), RuleAction::Direct);
+        assert!(parse_action_cli("other").is_err());
+        assert_eq!(
+            parse_policy_cli("all-except-listed").unwrap(),
+            SplitPolicy::AllExceptListed
+        );
+        assert_eq!(
+            parse_policy_cli("only-listed").unwrap(),
+            SplitPolicy::OnlyListed
+        );
+        assert!(parse_policy_cli("all").is_err());
+    }
+
+    #[test]
+    fn parses_apps_subcommands() {
+        let cli = Cli::try_parse_from([
+            "saya",
+            "apps",
+            "add",
+            r"C:\Apps\direct.exe",
+            "--via",
+            "direct",
+        ])
+        .unwrap();
+        match cli.command {
+            Commands::Apps(AppsArgs {
+                command: AppsCommand::Add { app, via, by_name },
+            }) => {
+                assert_eq!(app, r"C:\Apps\direct.exe");
+                assert_eq!(via, RuleAction::Direct);
+                assert!(!by_name);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let cli = Cli::try_parse_from([
+            "saya",
+            "apps",
+            "add",
+            "app.exe",
+            "--by-name",
+            "--via",
+            "tor",
+        ])
+        .unwrap();
+        match cli.command {
+            Commands::Apps(AppsArgs {
+                command: AppsCommand::Add { via, by_name, .. },
+            }) => {
+                assert_eq!(via, RuleAction::Tor);
+                assert!(by_name);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(matches!(
+            Cli::try_parse_from(["saya", "apps", "list"])
+                .unwrap()
+                .command,
+            Commands::Apps(AppsArgs {
+                command: AppsCommand::List
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["saya", "apps", "remove", "app.exe"])
+                .unwrap()
+                .command,
+            Commands::Apps(AppsArgs {
+                command: AppsCommand::Remove { .. }
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["saya", "apps", "policy", "only-listed"])
+                .unwrap()
+                .command,
+            Commands::Apps(AppsArgs {
+                command: AppsCommand::Policy { .. }
+            })
+        ));
+    }
+
+    #[test]
+    fn apps_add_update_and_remove_rules() {
+        let mut settings = Settings::default();
+        assert!(!apps_add_rule(
+            &mut settings,
+            r"C:\Apps\browser.exe",
+            RuleAction::Direct,
+            MatchKind::Path
+        )
+        .unwrap());
+        assert_eq!(settings.split_tunneling.rules.len(), 1);
+
+        // Same path with different case updates the action instead of duplicating.
+        assert!(apps_add_rule(
+            &mut settings,
+            r"c:\apps\BROWSER.exe",
+            RuleAction::Tor,
+            MatchKind::Path
+        )
+        .unwrap());
+        assert_eq!(settings.split_tunneling.rules.len(), 1);
+        assert_eq!(settings.split_tunneling.rules[0].action, RuleAction::Tor);
+
+        // A name rule is separate from a path rule and must not contain a path.
+        assert!(apps_add_rule(
+            &mut settings,
+            r"C:\Apps\browser.exe",
+            RuleAction::Direct,
+            MatchKind::Name
+        )
+        .is_err());
+        assert!(!apps_add_rule(
+            &mut settings,
+            "browser.exe",
+            RuleAction::Direct,
+            MatchKind::Name
+        )
+        .unwrap());
+        assert_eq!(settings.split_tunneling.rules.len(), 2);
+
+        let removed = apps_remove_rule(&mut settings, r"C:\APPS\browser.exe");
+        assert_eq!(removed, 1);
+        assert_eq!(settings.split_tunneling.rules.len(), 1);
+        assert_eq!(settings.split_tunneling.rules[0].match_by, MatchKind::Name);
+        assert_eq!(apps_remove_rule(&mut settings, "missing.exe"), 0);
+        assert!(apps_add_rule(&mut settings, "   ", RuleAction::Direct, MatchKind::Path).is_err());
+    }
+
+    #[test]
+    fn apps_report_lists_rules_and_warnings() {
+        let mut settings = Settings::default();
+        apps_add_rule(
+            &mut settings,
+            r"C:\Apps\direct.exe",
+            RuleAction::Direct,
+            MatchKind::Path,
+        )
+        .unwrap();
+        apps_add_rule(&mut settings, "tool.exe", RuleAction::Tor, MatchKind::Name).unwrap();
+        let report = format_apps(&settings);
+        assert!(report.contains("Политика: all-except-listed"));
+        assert!(report.contains("[direct] C:\\Apps\\direct.exe (путь)"));
+        assert!(report.contains("[tor] tool.exe (имя файла)"));
+        assert!(report.contains("напрямую, без Tor"));
+        assert!(report.contains("по имени файла менее безопасны"));
+        settings.work_mode = WorkMode::TunSplit;
+        assert!(format_apps_mode_note(&settings).is_none());
+        settings.work_mode = WorkMode::Proxy;
+        assert!(format_apps_mode_note(&settings)
+            .unwrap()
+            .contains("tun-split"));
     }
 }
