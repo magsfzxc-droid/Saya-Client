@@ -12,6 +12,7 @@ pub mod fakeip;
 pub mod flow;
 pub mod packet;
 pub mod relay;
+pub mod udp;
 
 pub use dns::{
     build_address_response, build_empty_response, classify, parse_query, respond, DnsAnswer,
@@ -23,10 +24,12 @@ pub use fakeip::{
 };
 pub use flow::{Flow, FlowError, FlowKey, FlowLimits, FlowState, FlowTable, Proto};
 pub use packet::{
-    clamp_mss, mss_for_mtu, parse_ipv4, Ipv4Header, IPV4_HEADER_LEN, MAX_MSS, MIN_MSS, PROTO_ICMP,
-    PROTO_TCP, PROTO_UDP, TCP_HEADER_LEN,
+    build_ipv4, build_udp, clamp_mss, internet_checksum, mss_for_mtu, parse_ipv4, parse_udp,
+    Ipv4Header, UdpPacket, IPV4_HEADER_LEN, MAX_MSS, MIN_MSS, PROTO_ICMP, PROTO_TCP, PROTO_UDP,
+    TCP_HEADER_LEN,
 };
 pub use relay::{open_tunnel, relay_tcp, resolve_target, DEFAULT_RELAY_IDLE};
+pub use udp::{handle_udp, is_icmp, UdpAction, DNS_PORT, TUN_LOCAL_ADDRESS};
 
 /// MTU used for the Saya TUN adapter (fits inside typical Tor/MSS overhead).
 pub const TUN_MTU: usize = 1400;

@@ -150,10 +150,13 @@ signed DLL** распространяются по отдельной более
       Осталось: подключение адаптера к netstack и блокировка IPv6.
 - [ ] `saya-tunnel`: userspace TCP/IP-стек (`smoltcp`), виртуальный интерфейс, MTU и MSS-clamp, flow table,
       таймауты, backpressure, ограничение соединений.
-      Начато: `crates/saya-tunnel/src/{fakeip,dns,flow,packet}.rs` — fake-IP пул `198.18.0.0/15` с LRU/TTL,
-      DNS-кодек (A → fake-IP, AAAA → пустой `NOERROR`, прочие → `NOTIMP`), flow table (лимит, таймауты TCP/UDP),
-      MSS-clamp и парсер IPv4 (отброс фрагментов/битых длин); 26 unit-тестов. Осталось: `smoltcp`-стек,
-      виртуальный интерфейс и TCP-релей.
+      Начато: `crates/saya-tunnel/src/{fakeip,dns,flow,packet,relay,udp}.rs` — fake-IP пул `198.18.0.0/15` с
+      LRU/TTL, DNS-кодек (A → fake-IP, AAAA → пустой `NOERROR`, прочие → `NOTIMP`), flow table (лимит,
+      таймауты TCP/UDP), сборка/разбор IPv4/UDP с контрольными суммами (RFC 1071), MSS-clamp и парсер IPv4
+      (отброс фрагментов/битых длин); `relay` — `CONNECT` в Tor SOCKS5 с `ATYP=DOMAIN` для fake-IP,
+      двусторонний relay с полузакрытием и idle-таймаутом; `udp::handle_udp` — перехват UDP/53 на IP-уровне
+      (ответ — fake-IP), остальной UDP и ICMP отбрасываются; 42 unit-теста. Осталось: `smoltcp`-стек и
+      виртуальный интерфейс, связывающий пакеты с `relay`/`udp`.
 - [ ] TCP: приложение → TUN → стек → `CONNECT` в Tor SOCKS5 (с передачей домена для remote DNS); двусторонний
       relay с корректным полузакрытием.
 - [ ] DNS: встроенный перехватчик UDP/TCP 53 на виртуальном DNS-адресе; fake-IP пул `198.18.0.0/15`; таблица
