@@ -1,0 +1,20 @@
+[package]
+name = "sayad"
+description = "Saya privileged/system daemon serving IPC requests"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "sayad"
+path = "src/main.rs"
+
+[dependencies]
+saya-core = { path = "../../crates/saya-core" }
+saya-daemon = { path = "../../crates/saya-daemon" }
+saya-ipc = { path = "../../crates/saya-ipc" }
+saya-platform = { path = "../../crates/saya-platform" }

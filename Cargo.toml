@@ -11,6 +11,7 @@ members = [
     "crates/saya-ipc",
     "apps/saya-cli",
     "apps/saya-tui",
+    "apps/sayad",
 ]
 default-members = [
 
@@ -24,6 +25,7 @@ default-members = [
     "crates/saya-ipc",
     "apps/saya-cli",
     "apps/saya-tui",
+    "apps/sayad",
 ]
 
 [workspace.package]
