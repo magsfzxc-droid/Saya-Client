@@ -130,6 +130,121 @@ pub fn mask_to_prefix(mask: &str) -> Option<u8> {
     }
 }
 
+/// Whether a process image name is Tor or its pluggable-transport helper.
+///
+/// Matches both the Windows (`tor.exe`, `lyrebird.exe`) and Unix
+/// (`tor`, `lyrebird`) names.
+pub fn is_tor_process_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "tor" | "tor.exe" | "lyrebird" | "lyrebird.exe"
+    )
+}
+
+/// Extract the parent PID from `/proc/<pid>/stat` content.
+///
+/// The second field is the command in parentheses and may itself contain
+/// spaces or parentheses, so parsing starts after the last `)`.
+pub fn parse_proc_stat_ppid(stat: &str) -> Option<u32> {
+    let close = stat.rfind(')')?;
+    let rest = stat.get(close + 2..)?;
+    let mut fields = rest.split_whitespace();
+    let _state = fields.next()?;
+    fields.next()?.parse::<u32>().ok()
+}
+
+/// Read `(pid, ppid)` pairs from a `/proc`-like directory.
+pub fn scan_proc_table(proc_root: &std::path::Path) -> Vec<(u32, u32)> {
+    let Ok(entries) = std::fs::read_dir(proc_root) else {
+        return Vec::new();
+    };
+    let mut table = Vec::new();
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        if let Some(ppid) = parse_proc_stat_ppid(&stat) {
+            table.push((pid, ppid));
+        }
+    }
+    table.sort_unstable();
+    table
+}
+
+/// `root` followed by all of its descendants from a `(pid, ppid)` table.
+///
+/// The result has no duplicates and tolerates malformed/cyclic tables.
+pub fn collect_descendants(processes: &[(u32, u32)], root: u32) -> Vec<u32> {
+    let mut targets = vec![root];
+    let mut index = 0;
+    while index < targets.len() {
+        let parent = targets[index];
+        for (pid, ppid) in processes {
+            if *ppid == parent && *pid != 0 && !targets.contains(pid) {
+                targets.push(*pid);
+            }
+        }
+        index += 1;
+    }
+    targets
+}
+
+/// Find Tor/`lyrebird` processes under a `/proc`-like directory.
+///
+/// Uses the `exe` symlink when readable and falls back to `comm` otherwise.
+pub fn scan_proc_tor_processes(proc_root: &std::path::Path) -> Vec<crate::process::TorProcess> {
+    let Ok(entries) = std::fs::read_dir(proc_root) else {
+        return Vec::new();
+    };
+    let mut result = Vec::new();
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if pid == 0 {
+            continue;
+        }
+        let dir = entry.path();
+        let comm = std::fs::read_to_string(dir.join("comm"))
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let exe = match std::fs::read_link(dir.join("exe")) {
+            Ok(path) => path.to_string_lossy().into_owned(),
+            Err(_) => comm.clone(),
+        };
+        let base = std::path::Path::new(&exe)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(&comm)
+            .trim_end_matches(" (deleted)")
+            .to_owned();
+        if !is_tor_process_name(&base) {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(dir.join("stat")) else {
+            continue;
+        };
+        let Some(ppid) = parse_proc_stat_ppid(&stat) else {
+            continue;
+        };
+        result.push(crate::process::TorProcess { pid, ppid, exe });
+    }
+    result.sort_by_key(|process| process.pid);
+    result
+}
+
 #[cfg(target_os = "linux")]
 mod linux_impl {
     use std::fs::{File, OpenOptions};
@@ -349,5 +464,77 @@ mod tests {
             Some(424242)
         );
         assert!(parse_proc_addr("bogus").is_none());
+    }
+
+    #[test]
+    fn proc_stat_ppid_handles_spaces_and_parentheses_in_comm() {
+        assert_eq!(parse_proc_stat_ppid("1234 (tor) S 56 78 0 0"), Some(56));
+        assert_eq!(parse_proc_stat_ppid("77 (a (b) c) R 1 2"), Some(1));
+        assert_eq!(parse_proc_stat_ppid("garbage"), None);
+        assert_eq!(parse_proc_stat_ppid("1 (x)"), None);
+        assert_eq!(parse_proc_stat_ppid("1 (x) S"), None);
+    }
+
+    #[test]
+    fn collect_descendants_walks_children_and_ignores_cycles() {
+        let table = [
+            (100, 1),
+            (200, 100),
+            (201, 200),
+            (300, 100),
+            (400, 1),
+            (500, 501),
+            (501, 500),
+        ];
+        let mut targets = collect_descendants(&table, 100);
+        targets.sort_unstable();
+        assert_eq!(targets, vec![100, 200, 201, 300]);
+        // A reachable cycle cannot loop forever.
+        assert_eq!(collect_descendants(&table, 400), vec![400]);
+        assert_eq!(collect_descendants(&[(10, 10)], 10), vec![10]);
+    }
+
+    #[test]
+    fn tor_process_name_matches_bundle_binaries() {
+        assert!(is_tor_process_name("tor"));
+        assert!(is_tor_process_name("tor.exe"));
+        assert!(is_tor_process_name("lyrebird"));
+        assert!(is_tor_process_name("LYREBIRD.EXE"));
+        assert!(!is_tor_process_name("tor-browser"));
+        assert!(!is_tor_process_name("torsocks"));
+        assert!(!is_tor_process_name(""));
+    }
+
+    #[test]
+    fn scan_proc_tree_finds_tor_and_lyrebird() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for (pid, comm, ppid) in [
+            (100u32, "tor", 50u32),
+            (200, "lyrebird", 100),
+            (300, "bash", 1),
+        ] {
+            let proc_dir = root.join(pid.to_string());
+            std::fs::create_dir_all(&proc_dir).unwrap();
+            std::fs::write(proc_dir.join("comm"), format!("{comm}\n")).unwrap();
+            std::fs::write(
+                proc_dir.join("stat"),
+                format!("{pid} ({comm}) S {ppid} 0 0"),
+            )
+            .unwrap();
+        }
+        std::fs::write(root.join("notapid"), "x").unwrap();
+
+        let found = scan_proc_tor_processes(root);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].pid, 100);
+        assert_eq!(found[0].ppid, 50);
+        assert_eq!(found[0].exe, "tor");
+        assert_eq!(found[1].pid, 200);
+        assert_eq!(found[1].ppid, 100);
+        assert_eq!(found[1].exe, "lyrebird");
+
+        assert_eq!(scan_proc_table(root), vec![(100, 50), (200, 100), (300, 1)]);
+        assert!(scan_proc_tor_processes(&root.join("missing")).is_empty());
     }
 }

@@ -134,8 +134,14 @@ pub fn list_tor_processes() -> Vec<TorProcess> {
     result
 }
 
-/// Non-Windows stub: no Tor process discovery yet.
-#[cfg(not(windows))]
+/// Linux: scan `/proc` for `tor`/`lyrebird` processes.
+#[cfg(target_os = "linux")]
+pub fn list_tor_processes() -> Vec<TorProcess> {
+    crate::linux::scan_proc_tor_processes(Path::new("/proc"))
+}
+
+/// Non-Windows/non-Linux stub: no Tor process discovery yet.
+#[cfg(all(not(windows), not(target_os = "linux")))]
 pub fn list_tor_processes() -> Vec<TorProcess> {
     Vec::new()
 }
@@ -166,10 +172,21 @@ pub fn terminate_process(pid: u32) -> bool {
     }
 }
 
-/// Non-Windows stub for [`terminate_process`].
-#[cfg(not(windows))]
+/// Non-Windows/non-Unix stub for [`terminate_process`].
+#[cfg(not(any(windows, unix)))]
 pub fn terminate_process(_pid: u32) -> bool {
     false
+}
+
+/// Unix: send `SIGTERM` to one process.
+#[cfg(unix)]
+pub fn terminate_process(pid: u32) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    // SAFETY: `kill(2)` with a positive PID targets a single process; no
+    // pointers are involved.
+    unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) == 0 }
 }
 
 /// Forcefully terminate a process and its whole process tree (`taskkill /F /T`).
@@ -184,10 +201,36 @@ pub fn kill_process_tree(pid: u32) -> bool {
     cmd.status().map(|status| status.success()).unwrap_or(false)
 }
 
-/// Non-Windows stub for [`kill_process_tree`].
-#[cfg(not(windows))]
+/// Non-Windows/non-Unix stub for [`kill_process_tree`].
+#[cfg(not(any(windows, unix)))]
 pub fn kill_process_tree(_pid: u32) -> bool {
     false
+}
+
+/// Unix: `SIGKILL` the process and (on Linux) all of its descendants.
+///
+/// Descendants are read from `/proc/<pid>/stat` and signalled before their
+/// parent; on other Unix systems only the process itself is killed.
+#[cfg(unix)]
+pub fn kill_process_tree(pid: u32) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    let targets =
+        crate::linux::collect_descendants(&crate::linux::scan_proc_table(Path::new("/proc")), pid);
+    #[cfg(not(target_os = "linux"))]
+    let targets = vec![pid];
+
+    let mut killed_root = false;
+    for target in targets.iter().rev() {
+        // SAFETY: `kill(2)` with a positive PID; no pointers are involved.
+        let rc = unsafe { libc::kill(*target as libc::pid_t, libc::SIGKILL) };
+        if *target == pid {
+            killed_root = rc == 0;
+        }
+    }
+    killed_root
 }
 
 /// Hide the console window for a child process (`CREATE_NO_WINDOW` on Windows).
