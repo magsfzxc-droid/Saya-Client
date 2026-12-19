@@ -176,16 +176,21 @@
 
 - **TunDevice** (трейт `saya-platform`): чтение/запись IP-пакетов, настройка адреса/MTU/DNS, снимок и
   восстановление маршрутов/DNS.
-- **Netstack**: `smoltcp` с виртуальным интерфейсом; слушает TCP на любом адрес (promiscuous) и UDP/53 на
-  виртуальном DNS-адресе; генерирует SYN-ACK и ведёт TCP-сессии.
+- **Netstack** (`saya-tunnel/src/runtime.rs`, `TunnelEngine`/`run_tunnel`): `smoltcp 0.12` (`medium-ip`,
+  AnyIP, маршрут по умолчанию через `10.66.0.1`, MTU 1400); TCP-сокет создаётся на каждый SYN (слушает порт
+  назначения до подачи пакета в стек), поэтому принимаются соединения на любой адрес/порт. UDP/53, ICMP,
+  IPv6 и прочие протоколы обрабатываются/отбрасываются на IP-уровне до стека.
 - **FlowTable**: ключ `(proto, src_ip, src_port, dst_ip, dst_port)` → `Flow { pid?, policy, state, fake_ip?,
   tx/rx буферы, таймеры }`.
-- **DnsInterceptor**: парсит DNS-запрос (A/AAAA через `hickory-proto`), для A выдаёт адрес из пула
+- **DnsInterceptor**: минимальный DNS-кодек `dns.rs` (A/AAAA/прочие типы), для A выдаёт адрес из пула
   `198.18.0.0/15` и запоминает `fake_ip ↔ hostname` (LRU с TTL); AAAA → пустой ответ (IPv6 не используется);
-  прочие типы — `NOTIMP`/пустой ответ. Никакие DNS-запросы не уходят в системный резолвер для Tor-потоков.
-- **TcpRelay**: на входящий SYN определяет политику (PID → правила split tunneling), для `Tor` открывает
-  SOCKS5 `CONNECT` с `ATYP=DOMAIN` (если адрес — fake-IP) или `ATYP=IP`, и ретранслирует байты между smoltcp-
-  сокетом и SOCKS-сокетом с учётом полузакрытия (FIN) и таймаутов простоя.
+  прочие типы — `NOTIMP`/пустой ответ. UDP/53 перехватывается на IP-уровне (`udp::handle_udp`), TCP/53 к
+  `10.66.0.53:53` обслуживается локально `process_dns_stream` (length-prefixed RFC 1035). Никакие DNS-запросы
+  не уходят в системный резолвер для Tor-потоков. (`hickory-proto` не понадобился.)
+- **TcpRelay**: после handshake с гостем короткоживущий поток-коннектор открывает SOCKS5 `CONNECT` с
+  `ATYP=DOMAIN` (если адрес — fake-IP) или `ATYP=IP`; неблокирующий pump между smoltcp-сокетом и SOCKS-сокетом
+  идёт с ограниченными буферами (`pending_limit`, backpressure через окно TCP), корректным полузакрытием (FIN)
+  и таймаутом простоя; при ошибке `CONNECT` гость получает RST (fail closed).
 - **DirectEgress**: для правил `Direct` демон сам открывает TCP-соединение напрямую (системный резолвер для
   доменов) и ретранслирует поток; соединение не проходит через Tor.
 - **MSS/MTU**: MTU TUN 1400–1420 (подобрать под Tor/мосты), clamp MSS для TCP.

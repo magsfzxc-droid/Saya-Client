@@ -31,22 +31,25 @@ Saya Client распространяется по MIT. Ниже — компон
 Политика: MIT, Apache-2.0, BSD-2/3-Clause, ISC, Zlib, MPL-2.0 (с сохранением исходников MPL-файлов). GPL/LGPL —
 только после отдельного решения, зафиксированного в `docs/PLAN.md` и `docs/SECURITY.md`.
 
-Кандидаты (лицензии проверяются перед добавлением в `Cargo.toml`):
+Используемые и планируемые компоненты (лицензии проверяются перед добавлением в `Cargo.toml`):
 
-| Компонент | Назначение | Ожидаемая лицензия |
-|---|---|---|
-| `tokio` | async runtime | MIT |
-| `serde`/`serde_json` | настройки и IPC | MIT/Apache-2.0 |
-| `reqwest`/`ureq`, `rustls` | загрузка Tor Bundle | MIT/Apache-2.0/ISC |
-| `tar`, `flate2`, `sha2` | распаковка и проверка архива | MIT/Apache-2.0 |
-| `smoltcp` | userspace TCP/IP | 0BSD |
-| `boringtun` (кандидат) | WireGuard | BSD-3-Clause |
-| `shadowsocks`/`shadowsocks-crypto` (кандидат) | Shadowsocks AEAD | MIT |
-| `hickory-proto` | DNS-парсер | MIT/Apache-2.0 |
-| `windows` | Win32 API (WinINET, Wintun, таблицы процессов) | MIT/Apache-2.0 |
-| `windows-sys` | Win32 API (используется в проекте) | MIT/Apache-2.0 |
-| `libloading` | динамическая загрузка `wintun.dll` | ISC |
-| `ratatui`, `crossterm`, `clap` | TUI/CLI | MIT |
-| `tracing` | логи | MIT |
+| Компонент | Назначение | Лицензия | Статус |
+|---|---|---|---|
+| `tokio` | async runtime | MIT | кандидат |
+| `serde`/`serde_json` | настройки и IPC | MIT/Apache-2.0 | используется |
+| `rustls`/`webpki-roots` | TLS для загрузки Tor Bundle и проверки IP | MIT/Apache-2.0/ISC | используется |
+| `tar`, `flate2`, `sha2`, `hex` | распаковка и проверка архива Tor Bundle | MIT/Apache-2.0 | используется |
+| `smoltcp` 0.12 (`std`, `medium-ip`, `proto-ipv4`, `socket-tcp`) | userspace TCP/IP для TUN | 0BSD | используется (M3) |
+| `boringtun` (кандидат) | WireGuard | BSD-3-Clause | кандидат M5 |
+| `shadowsocks`/`shadowsocks-crypto` (кандидат) | Shadowsocks AEAD | MIT | кандидат M5 |
+| `windows-sys` 0.61 | Win32 API (WinINET, Wintun, процессы, реестр) | MIT/Apache-2.0 | используется |
+| `libloading` | динамическая загрузка `wintun.dll` | ISC | используется |
+| `thiserror` | типизированные ошибки | MIT/Apache-2.0 | используется |
+| `clap`, `ctrlc` | CLI | MIT/Apache-2.0 | используется |
+| `ratatui`, `crossterm` | TUI | MIT | используется |
+| `tempfile` | временные каталоги в тестах | MIT/Apache-2.0 | dev-dependency |
+
+DNS-кодек для fake-IP реализован в `saya-tunnel::dns` без `hickory-proto`; `tokio`/`tracing` пока не добавлены —
+текущий код использует std-потоки и типизированные события daemon.
 
 Точный список фиксируется в `Cargo.lock` и проверяется в CI (`cargo deny check licenses`).

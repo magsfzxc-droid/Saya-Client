@@ -151,23 +151,34 @@ signed DLL** распространяются по отдельной более
       (`WintunCreateAdapter`/`WintunStartSession`/`WintunReceivePacket`/`WintunSendPacket`, трейт `TunDevice`),
       `configure_adapter` (`netsh`), скрипт `scripts/fetch-wintun.ps1` (SHA-256 `0.14.1`), `assets/wintun/README.md`;
       27 unit-тестов. Осталось: подключение адаптера к netstack и запуск из daemon (следующие пункты M3).
-- [ ] `saya-tunnel`: userspace TCP/IP-стек (`smoltcp`), виртуальный интерфейс, MTU и MSS-clamp, flow table,
+- [x] `saya-tunnel`: userspace TCP/IP-стек (`smoltcp`), виртуальный интерфейс, MTU и MSS-clamp, flow table,
       таймауты, backpressure, ограничение соединений.
-      Начато: `crates/saya-tunnel/src/{fakeip,dns,flow,packet,relay,udp}.rs` — fake-IP пул `198.18.0.0/15` с
+      Реализовано: `crates/saya-tunnel/src/{fakeip,dns,flow,packet,relay,udp}.rs` — fake-IP пул `198.18.0.0/15` с
       LRU/TTL, DNS-кодек (A → fake-IP, AAAA → пустой `NOERROR`, прочие → `NOTIMP`), flow table (лимит,
       таймауты TCP/UDP), сборка/разбор IPv4/UDP с контрольными суммами (RFC 1071), MSS-clamp и парсер IPv4
       (отброс фрагментов/битых длин); `relay` — `CONNECT` в Tor SOCKS5 с `ATYP=DOMAIN` для fake-IP,
       двусторонний relay с полузакрытием и idle-таймаутом; `udp::handle_udp` — перехват UDP/53 на IP-уровне
-      (ответ — fake-IP), остальной UDP и ICMP отбрасываются; 42 unit-теста. Осталось: `smoltcp`-стек и
-      виртуальный интерфейс, связывающий пакеты с `relay`/`udp`.
-- [ ] TCP: приложение → TUN → стек → `CONNECT` в Tor SOCKS5 (с передачей домена для remote DNS); двусторонний
+      (ответ — fake-IP), остальной UDP и ICMP отбрасываются; `runtime.rs` — `TunnelEngine`/`run_tunnel`:
+      `smoltcp 0.12` (0BSD) с `medium-ip` и AnyIP (`0.0.0.0/0` через адрес адаптера), MTU 1400/MSS-clamp,
+      ограничение потоков через `FlowTable`, idle-таймаут, ограниченные буферы с backpressure; 49 unit-теста,
+      включая сквозной TCP через мок-SOCKS5 (эхо + полузакрытие + RST при ошибке CONNECT).
+- [x] TCP: приложение → TUN → стек → `CONNECT` в Tor SOCKS5 (с передачей домена для remote DNS); двусторонний
       relay с корректным полузакрытием.
-- [ ] DNS: встроенный перехватчик UDP/TCP 53 на виртуальном DNS-адресе; fake-IP пул `198.18.0.0/15`; таблица
+      Реализовано в `crates/saya-tunnel/src/runtime.rs`: на SYN создаётся слушающий `smoltcp`-сокет, после
+      handshake короткоживущий поток-коннектор открывает SOCKS5 `CONNECT` (`ATYP=DOMAIN` для fake-IP),
+      неблокирующий двусторонний pump с backpressure, корректные FIN в обе стороны и RST при ошибке upstream.
+- [x] DNS: встроенный перехватчик UDP/TCP 53 на виртуальном DNS-адресе; fake-IP пул `198.18.0.0/15`; таблица
       fake-IP ↔ домен; ответы A (AAAA — пустой/NXDOMAIN); при `CONNECT` на fake-IP домен передаётся в Tor для
       разрешения на выходном узле (без DNS-утечек).
-- [ ] UDP: DNS обрабатывается; остальной UDP отклоняется с понятной ошибкой/ICMP (или тихо отбрасывается —
+      Реализовано: UDP/53 — `udp::handle_udp` в `TunnelEngine::feed`; TCP/53 к `10.66.0.53:53` — локальный
+      DNS-over-TCP (`process_dns_stream`) в `runtime.rs`, без обращения к сети; A → fake-IP, AAAA → пустой
+      `NOERROR`, прочие типы → `NOTIMP`.
+- [x] UDP: DNS обрабатывается; остальной UDP отклоняется с понятной ошибкой/ICMP (или тихо отбрасывается —
       зафиксировать поведение); QUIC не поддерживается, браузеры откатываются на TCP.
-- [ ] ICMP echo: не поддерживается (документировать).
+      Поведение: неподдерживаемый UDP (включая QUIC/443) тихо отбрасывается в `TunnelEngine::feed`, пакеты не
+      покидают TUN; зафиксировано в `docs/PROTOCOLS.md` (§2.2).
+- [x] ICMP echo: не поддерживается (документировать).
+      ICMP отбрасывается в `TunnelEngine::feed`; ограничение задокументировано в `docs/PROTOCOLS.md` (§2.2).
 - [ ] Восстановление после аварийного завершения: при старте проверять `tun_backup.json` и чистить маршруты/DNS.
       Начато: `saya_platform::recover_stale_tunnel` + `load_backup`/`clear_backup` (`crates/saya-platform/src/tun.rs`).
 

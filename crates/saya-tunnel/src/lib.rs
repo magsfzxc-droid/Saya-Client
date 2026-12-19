@@ -1,9 +1,9 @@
-//! TUN data path: userspace DNS interception, fake-IP mapping and the flow
-//! table for the TCP/UDP relay.
+//! TUN data path: userspace DNS interception, fake-IP mapping, the flow table
+//! and the `smoltcp`-based TCP/IP engine (`runtime`).
 //!
-//! Implemented in milestones M3 and M4. This module holds the pure, testable
-//! building blocks; the smoltcp stack, Wintun adapter and route/DNS guard live
-//! in `saya-platform` and are wired together by `saya-daemon`.
+//! `runtime::TunnelEngine` glues raw IPv4 packets from a `TunDevice` to Tor's
+//! SOCKS5 proxy; the Wintun adapter and the route/DNS guard live in
+//! `saya-platform`, and `saya-daemon` wires everything together.
 
 #![forbid(unsafe_code)]
 
@@ -12,6 +12,7 @@ pub mod fakeip;
 pub mod flow;
 pub mod packet;
 pub mod relay;
+pub mod runtime;
 pub mod udp;
 
 pub use dns::{
@@ -28,7 +29,12 @@ pub use packet::{
     Ipv4Header, UdpPacket, IPV4_HEADER_LEN, MAX_MSS, MIN_MSS, PROTO_ICMP, PROTO_TCP, PROTO_UDP,
     TCP_HEADER_LEN,
 };
-pub use relay::{open_tunnel, relay_tcp, resolve_target, DEFAULT_RELAY_IDLE};
+pub use relay::{open_host_tunnel, open_tunnel, relay_tcp, resolve_target, DEFAULT_RELAY_IDLE};
+pub use runtime::{
+    run_tunnel, TunnelConfig, TunnelEngine, TunnelStats, DEFAULT_PENDING_LIMIT,
+    DEFAULT_READ_TIMEOUT, DEFAULT_SOCKET_RX_BUFFER, DEFAULT_SOCKET_TX_BUFFER, STACK_DNS_ADDRESS,
+    STACK_IPV4_ADDRESS, STACK_IPV4_PREFIX,
+};
 pub use udp::{handle_udp, is_icmp, UdpAction, DNS_PORT, TUN_LOCAL_ADDRESS};
 
 /// MTU used for the Saya TUN adapter (fits inside typical Tor/MSS overhead).

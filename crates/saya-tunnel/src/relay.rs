@@ -38,7 +38,20 @@ pub fn open_tunnel(
     timeout: Duration,
 ) -> io::Result<TcpStream> {
     let (host, port) = resolve_target(table, now, dst, port);
-    saya_net::socks5_connect("127.0.0.1", proxy_port, &host, port, timeout)
+    open_host_tunnel(proxy_port, &host, port, timeout)
+}
+
+/// Same as [`open_tunnel`] but for an already resolved hostname or literal IP.
+///
+/// Hostnames are sent to Tor with `ATYP=DOMAIN` so resolution happens at the
+/// exit node.
+pub fn open_host_tunnel(
+    proxy_port: u16,
+    dest_host: &str,
+    dest_port: u16,
+    timeout: Duration,
+) -> io::Result<TcpStream> {
+    saya_net::socks5_connect("127.0.0.1", proxy_port, dest_host, dest_port, timeout)
         .map_err(|err| io::Error::other(err.to_string()))
 }
 

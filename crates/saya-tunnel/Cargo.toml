@@ -11,3 +11,10 @@ repository.workspace = true
 
 [dependencies]
 saya-net = { path = "../saya-net" }
+saya-platform = { path = "../saya-platform" }
+smoltcp = { version = "0.12", default-features = false, features = [
+    "std",
+    "medium-ip",
+    "proto-ipv4",
+    "socket-tcp",
+] }
