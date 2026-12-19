@@ -135,7 +135,7 @@ fn draw_info(frame: &mut Frame, area: Rect, app: &App) {
     } else {
         "выключен (в настройках)"
     };
-    let lines = vec![
+    let mut lines = vec![
         Line::from(format!("Режим работы: {}", app.work_mode.as_str())),
         Line::from(format!(
             "Способ Tor: {} ({})",
@@ -147,6 +147,12 @@ fn draw_info(frame: &mut Frame, area: Rect, app: &App) {
         Line::from(format!("Выходной IP: {ip_text}")),
         Line::from(format!("Системный прокси: {system_proxy}")),
     ];
+    if app.work_mode.requires_tun() {
+        lines.push(Line::from(
+            "TUN: нужны права администратора и wintun.dll (scripts/fetch-wintun.ps1); \
+             весь IPv4-трафик идёт через Tor, IPv6 блокируется.",
+        ));
+    }
     frame.render_widget(
         Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(" Состояние ")),
         area,

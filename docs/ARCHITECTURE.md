@@ -199,6 +199,22 @@
 восстанавливает снимок. `state\tun_backup.json` позволяет восстановить сеть при следующем старте после
 аварийного завершения.
 
+Реализация в daemon (`crates/saya-daemon/src/tunnel.rs`):
+
+- `TunnelBackend`/`TunnelHandle` — абстракция для тестируемости; `PlatformTunnel` (Windows) открывает
+  `WintunAdapter` через `locate_wintun_runtime`, настраивает IPv4/MTU (`configure_adapter`), применяет
+  `TunGuard::apply` с маршрутами `all_tun_routes` и DNS `10.66.0.53`, затем запускает поток `saya-tun` с
+  `saya_tunnel::run_tunnel_with_port` (SOCKS-порт читается из `AtomicU16` и обновляется после
+  автовосстановления Tor). Остановка: `shutdown` → join потока (адаптер закрывается в `Drop`) → `TunGuard::restore`.
+- `SayaDaemon` создаёт события TorManager через отдельный поток `saya-daemon-events`, чтобы запуск/остановка
+  туннеля не блокировали эмиттер Tor. В режиме `tun-split` позже сюда добавляется `PolicyEngine`/PID-таблица.
+- Жизненный цикл: `Connected` → туннель запускается **до** публикации события фронтендам (при ошибке запуска
+  публикуется `Log(Error)`, подключение останавливается, `Connected` не отправляется). `Preparing`/`Connecting`/
+  `Error` при активном туннеле — fail-closed (маршруты остаются, пакеты отбрасываются). `Disconnecting`/`Idle`,
+  `SayaDaemon::disconnect`/`shutdown` и смена режима в настройках — остановка туннеля и восстановление сети.
+- При старте `recover_stale` проверяет `state\tun_backup.json`; `saya disconnect`/`saya doctor` также вызывают
+  `recover_stale_tunnel`.
+
 ### 6.3 `tun-split`
 
 То же, что `tun`, плюс `PolicyEngine`:

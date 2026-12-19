@@ -1,6 +1,6 @@
 # План разработки Saya Client
 
-Статус: **M0 завершён, M1 в работе**.
+Статус: **M0–M2 завершены, M3 реализован (автотесты зелёные; ручная матрица TUN на Windows — см. примечание в M3)**.
 Репозиторий: `D:\Saya-Client`. Референс поведения (только чтение): `C:\Users\Lecoo\Desktop\volya-free`.
 
 ## 1. Видение и цели
@@ -138,7 +138,7 @@ signed DLL** распространяются по отдельной более
 
 ### M3. Полный TUN-туннель (`tun`)
 
-- [~] `saya-platform` (Windows): загрузка Wintun, создание адаптера `Saya`, настройка IPv4/DNS, маршруты
+- [x] `saya-platform` (Windows): загрузка Wintun, создание адаптера `Saya`, настройка IPv4/DNS, маршруты
       `0.0.0.0/1` + `128.0.0.0/1` через TUN, блокировка IPv6 (маршруты в TUN + отбрасывание или отключение на
       адаптере), снимок исходного состояния `state\tun_backup.json`, guard-восстановление при любом выходе.
       Реализовано: `crates/saya-platform/src/{tun,wintun}.rs` — модель `TunBackup`, трейт `RouteBackend`,
@@ -150,7 +150,9 @@ signed DLL** распространяются по отдельной более
       `locate_wintun_dll`/`locate_wintun_runtime`/`open_wintun_adapter`, детерминированный GUID, `WintunAdapter`
       (`WintunCreateAdapter`/`WintunStartSession`/`WintunReceivePacket`/`WintunSendPacket`, трейт `TunDevice`),
       `configure_adapter` (`netsh`), скрипт `scripts/fetch-wintun.ps1` (SHA-256 `0.14.1`), `assets/wintun/README.md`;
-      27 unit-тестов. Осталось: подключение адаптера к netstack и запуск из daemon (следующие пункты M3).
+      27 unit-тестов. Адаптер подключён к netstack в `saya-daemon::tunnel::PlatformTunnel`: `WintunAdapter` →
+      `configure_adapter` → `TunGuard` → поток `saya-tun` с `run_tunnel_with_port`; при остановке поток
+      завершается, адаптер закрывается, маршруты/DNS восстанавливаются.
 - [x] `saya-tunnel`: userspace TCP/IP-стек (`smoltcp`), виртуальный интерфейс, MTU и MSS-clamp, flow table,
       таймауты, backpressure, ограничение соединений.
       Реализовано: `crates/saya-tunnel/src/{fakeip,dns,flow,packet,relay,udp}.rs` — fake-IP пул `198.18.0.0/15` с
@@ -179,12 +181,27 @@ signed DLL** распространяются по отдельной более
       покидают TUN; зафиксировано в `docs/PROTOCOLS.md` (§2.2).
 - [x] ICMP echo: не поддерживается (документировать).
       ICMP отбрасывается в `TunnelEngine::feed`; ограничение задокументировано в `docs/PROTOCOLS.md` (§2.2).
-- [ ] Восстановление после аварийного завершения: при старте проверять `tun_backup.json` и чистить маршруты/DNS.
-      Начато: `saya_platform::recover_stale_tunnel` + `load_backup`/`clear_backup` (`crates/saya-platform/src/tun.rs`).
+- [x] Восстановление после аварийного завершения: при старте проверять `tun_backup.json` и чистить маршруты/DNS.
+      Реализовано: `TunGuard` (`crates/saya-platform/src/tun.rs`), `PlatformTunnel::recover_stale` вызывается в
+      `SayaDaemon::with_backends` (старт TUI/CLI) с уведомлением в лог; `saya disconnect` и `saya doctor` также
+      восстанавливают `tun_backup.json`; флаг `stale_tunnel_recovered` доступен фронтендам.
+      Интеграция режима: `saya-daemon/src/tunnel.rs` (`TunnelBackend`/`TunnelHandle`/`PlatformTunnel`), daemon
+      запускает туннель до публикации `Connected`, при ошибке запуска останавливает подключение и не публикует
+      `Connected`; при автовосстановлении Tor и состоянии `Error` туннель остаётся fail-closed (маршруты активны,
+      пакеты отбрасываются/соединения сбрасываются), при `Disconnecting`/`Idle` — восстанавливается. TUI: режим
+      `tun` доступен в выборе режима, показывается предупреждение о правах администратора и `wintun.dll`. CLI:
+      `saya connect --work-mode tun` (также `saya status` показывает резервную копию TUN, `saya disconnect`
+      восстанавливает её). 17 unit-тестов `saya-daemon` (включая fake TUN backend: старт/стоп/fail-closed/
+      stale-recovery/reconcile), 14 тестов CLI, 20 тестов TUI.
 
 **Критерий приёмки:** при включённом `tun` браузер и обычные приложения выходят в интернет через Tor без
 ручной настройки прокси; `dnsleaktest`/`browserleaks` не показывают DNS провайдера и IPv6-утечек; остановка TUI
 или `Ctrl+C` возвращает маршруты; после kill процесса следующий запуск восстанавливает сеть.
+
+**Примечание о проверке M3 (2026-12-19):** код собран, `cargo fmt --check`, `clippy -D warnings` и все
+unit-тесты (включая сквозной TCP через мок-SOCKS5 и имитацию TUN) проходят. Ручная матрица `docs/TESTING.md`
+(#4–#7) на реальном Windows с правами администратора, `wintun.dll` и сетью Tor в среде разработки не
+выполнялась — её нужно пройти перед отметкой о готовности M3 к релизу.
 
 ### M4. Раздельное туннелирование по приложениям (`tun-split`)
 

@@ -4,7 +4,9 @@
 на **Rust**. Сохраняет идею проекта «Воля» (своих серверов нет, только сеть Tor и открытый код), но добавляет
 локальные VPN-режимы и раздельное туннелирование по приложениям.
 
-> Статус: **проектирование / ранний прототип**. Актуальный план — в [`docs/PLAN.md`](docs/PLAN.md),
+> Статус: **рабочий прототип (M0–M3)**: ядро Tor, `proxy`, TUI/CLI и полный TUN-туннель (`tun`) реализованы;
+> дальше — `tun-split` (M4), WireGuard/Shadowsocks (M5), упаковка (M6). Ручная матрица TUN на Windows с правами
+> администратора — см. [`docs/TESTING.md`](docs/TESTING.md). Актуальный план — в [`docs/PLAN.md`](docs/PLAN.md),
 > архитектура — в [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Возможности (целевые)
@@ -53,39 +55,35 @@
 - Rust stable (через [rustup](https://rustup.rs/), toolchain `x86_64-pc-windows-msvc`).
 - Visual Studio Build Tools с workload «Desktop development with C++» и Windows SDK.
 - Git.
-- Для TUN-режима — права администратора и `wintun.dll` (способ поставки и лицензия определяются на этапе M0/M3).
+- Для TUN-режима — права администратора и `wintun.dll` (скачайте официальный подписанный DLL скриптом
+  `pwsh -File scripts/fetch-wintun.ps1`; он кладёт файл в `assets\wintun\amd64\wintun.dll`; альтернатива —
+  переменная окружения `SAYA_WINTUN_DLL`). Без прав администратора режим `tun` вернёт понятную ошибку, а
+  подключение не будет считаться установленным.
 
-## Сборка и запуск (после появления workspace)
+## Сборка и запуск
 
 ```powershell
 cargo build --release -p saya-cli -p saya-tui
 cargo run -p saya-cli -- --help
-cargo run -p saya-cli -- doctor      # самопроверка окружения, портов, прав
+cargo run -p saya-cli -- doctor      # самопроверка окружения, портов, Wintun
 cargo run -p saya-tui                # терминальный интерфейс
 ```
 
-## Команды CLI (целевой интерфейс)
+## Команды CLI (реализовано)
 
 ```powershell
-saya connect --tor-mode auto        # подключить Tor (без VPN-режима)
-saya mode proxy                     # локальный SOCKS5/HTTP
-saya mode tun                       # полный TUN-туннель (нужны права администратора)
-saya mode tun-split                 # TUN + правила по приложениям
-saya apps list
-saya apps add "C:\Program Files\App\app.exe" --via tor|direct
-saya apps policy all-except-listed  # всем через Tor, кроме перечисленных
-saya apps policy only-listed        # только перечисленным через Tor
-saya mode wireguard                 # WireGuard-вход; конфиг клиента экспортируется
-saya mode shadowsocks
-saya export wireguard --out wg-saya.conf
-saya export shadowsocks --out ss-saya.json
-saya status
-saya disconnect
-saya restore-proxy
-saya doctor
+saya connect                        # подключить Tor в режиме работы из settings.json (по умолчанию proxy)
+saya connect --tor-mode auto        # способ подключения Tor
+saya connect --work-mode tun        # полный TUN-туннель (нужны права администратора и wintun.dll)
+saya connect --no-system-proxy      # не менять системный прокси Windows (режим proxy)
+saya status                         # состояние, порты, резервные копии прокси и TUN
+saya disconnect                     # остановить зависшие Tor, восстановить системный прокси и маршруты TUN
+saya restore-proxy                  # восстановить системный прокси из резервной копии
+saya doctor                         # самопроверка окружения, портов, Wintun и восстановление после сбоев
 ```
 
-Точные названия команд будут зафиксированы при реализации CLI (M1–M5).
+Планируемые команды следующих этапов (`saya apps ...`, `saya export wireguard|shadowsocks ...`) появятся
+после реализации `tun-split` (M4) и VPN-входов (M5).
 
 ## Где хранятся данные
 

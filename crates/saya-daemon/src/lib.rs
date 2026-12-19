@@ -7,6 +7,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod tunnel;
+
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -17,6 +19,8 @@ use saya_core::{AppPaths, DaemonEvent, DaemonState, LogLevel, Settings, TorMode,
 use saya_net::TorPorts;
 use saya_platform::PlatformError;
 use saya_tor::{EventSink, TorManager};
+
+pub use tunnel::{PlatformTunnel, TunnelBackend, TunnelHandle, TunnelStartContext};
 
 /// Errors returned by daemon commands.
 #[derive(Debug, thiserror::Error)]
@@ -34,18 +38,18 @@ pub enum DaemonError {
 
 /// Whether a work mode can be started in the current build.
 ///
-/// Only `proxy` is implemented (M2); TUN and the VPN inbounds arrive in later
-/// milestones.
+/// `proxy` (M2) and `tun` (M3) are implemented; `tun-split` and the VPN
+/// inbounds arrive in later milestones.
 pub const fn work_mode_supported(mode: WorkMode) -> bool {
-    matches!(mode, WorkMode::Proxy)
+    matches!(mode, WorkMode::Proxy | WorkMode::Tun)
 }
 
 /// Human-readable reason a mode is unavailable.
 pub fn work_mode_unavailable(mode: WorkMode) -> String {
     match mode {
-        WorkMode::Proxy => String::new(),
-        WorkMode::Tun | WorkMode::TunSplit => {
-            "Режим TUN будет добавлен в следующих версиях.".to_owned()
+        WorkMode::Proxy | WorkMode::Tun => String::new(),
+        WorkMode::TunSplit => {
+            "Режим TUN с раздельным туннелированием будет добавлен в следующих версиях.".to_owned()
         }
         WorkMode::Wireguard => "WireGuard-вход будет добавлен в следующих версиях.".to_owned(),
         WorkMode::Shadowsocks => "Shadowsocks-вход будет добавлен в следующих версиях.".to_owned(),
@@ -93,6 +97,9 @@ struct DaemonShared {
     proxy: Box<dyn SystemProxy>,
     proxy_active: AtomicBool,
     last_ports: Mutex<Option<TorPorts>>,
+    tunnel: Box<dyn TunnelBackend>,
+    tunnel_handle: Mutex<Option<Box<dyn TunnelHandle>>>,
+    stale_tunnel_recovered: AtomicBool,
 }
 
 /// In-process orchestrator.
@@ -104,9 +111,32 @@ pub struct SayaDaemon {
 
 impl SayaDaemon {
     /// Create a daemon with an explicit system-proxy controller (tests inject a
-    /// fake; production uses [`PlatformProxy`]).
+    /// fake; production uses [`PlatformProxy`]) and the platform TUN backend.
     pub fn new(paths: AppPaths, settings: Settings, proxy: Box<dyn SystemProxy>) -> Self {
+        Self::with_backends(paths, settings, proxy, Box::new(PlatformTunnel))
+    }
+
+    /// Create a daemon with explicit system-proxy and TUN backends.
+    pub fn with_backends(
+        paths: AppPaths,
+        settings: Settings,
+        proxy: Box<dyn SystemProxy>,
+        tunnel: Box<dyn TunnelBackend>,
+    ) -> Self {
+        Self::with_backends_opts(paths, settings, proxy, tunnel, true)
+    }
+
+    /// Create a daemon with explicit backends and auto-recovery toggle.
+    pub fn with_backends_opts(
+        paths: AppPaths,
+        settings: Settings,
+        proxy: Box<dyn SystemProxy>,
+        tunnel: Box<dyn TunnelBackend>,
+        auto_recover: bool,
+    ) -> Self {
         let settings = sanitize(settings);
+        // Crash recovery for the TUN guard happens before anything else.
+        let stale_tunnel_recovered = tunnel.recover_stale(&paths.tun_backup_file());
         let shared = Arc::new(DaemonShared {
             paths: paths.clone(),
             settings: Mutex::new(settings.clone()),
@@ -114,18 +144,53 @@ impl SayaDaemon {
             proxy,
             proxy_active: AtomicBool::new(false),
             last_ports: Mutex::new(None),
+            tunnel,
+            tunnel_handle: Mutex::new(None),
+            stale_tunnel_recovered: AtomicBool::new(stale_tunnel_recovered),
         });
-        let emit: EventSink = {
-            let shared = Arc::clone(&shared);
-            Arc::new(move |event| on_event(&shared, event))
-        };
-        let manager = TorManager::new(paths, settings, emit, None, true);
+        let (event_tx, event_rx) = mpsc::channel::<DaemonEvent>();
+        let emit: EventSink = Arc::new(move |event| {
+            let _ = event_tx.send(event);
+        });
+        let manager = TorManager::new(paths, settings, emit, None, auto_recover);
+        // Deliver manager events through a dedicated thread so tunnel startup
+        // and teardown never block Tor's event emitter.
+        let pump_shared = Arc::clone(&shared);
+        let pump_manager = manager.clone();
+        let _ = std::thread::Builder::new()
+            .name("saya-daemon-events".to_owned())
+            .spawn(move || {
+                while let Ok(event) = event_rx.recv() {
+                    on_event(&pump_shared, &pump_manager, event);
+                }
+            });
         Self { shared, manager }
     }
 
     /// Create a daemon using the real platform system-proxy controls.
     pub fn with_platform_proxy(paths: AppPaths, settings: Settings) -> Self {
         Self::new(paths, settings, Box::new(PlatformProxy))
+    }
+
+    /// Same as [`SayaDaemon::with_platform_proxy`] with an explicit
+    /// auto-recovery toggle (CLI scripts disable it).
+    pub fn with_platform_proxy_opts(
+        paths: AppPaths,
+        settings: Settings,
+        auto_recover: bool,
+    ) -> Self {
+        Self::with_backends_opts(
+            paths,
+            settings,
+            Box::new(PlatformProxy),
+            Box::new(PlatformTunnel),
+            auto_recover,
+        )
+    }
+
+    /// Whether leftover TUN routes/DNS were restored during startup.
+    pub fn stale_tunnel_recovered(&self) -> bool {
+        self.shared.stale_tunnel_recovered.load(Ordering::SeqCst)
     }
 
     /// Subscribe to the daemon event stream. An initial `StateChanged` with the
@@ -138,6 +203,17 @@ impl SayaDaemon {
             hints: Vec::new(),
         };
         let _ = tx.send(initial);
+        if self
+            .shared
+            .stale_tunnel_recovered
+            .swap(false, Ordering::SeqCst)
+        {
+            let _ = tx.send(DaemonEvent::Log {
+                level: LogLevel::Info,
+                target: "saya_daemon".to_owned(),
+                text: "Восстановлены маршруты и DNS TUN после прошлого запуска.".to_owned(),
+            });
+        }
         self.shared
             .subscribers
             .lock()
@@ -180,15 +256,28 @@ impl SayaDaemon {
         self.manager.connect(mode)
     }
 
-    /// Cancel the connection and stop Tor.
+    /// Cancel the connection and stop Tor. Explicit disconnect also tears the
+    /// TUN tunnel down and restores routes/DNS.
     pub fn disconnect(&self) {
         self.manager.disconnect();
+        self.stop_tunnel();
+        self.restore_proxy();
     }
 
-    /// Stop everything and restore the system proxy if it was changed.
+    /// Stop everything and restore the system proxy and TUN routes/DNS.
     pub fn shutdown(&self, timeout: Duration) {
         self.manager.shutdown(timeout);
+        self.stop_tunnel();
         self.restore_proxy();
+    }
+
+    /// Whether the TUN tunnel is currently active.
+    pub fn tunnel_active(&self) -> bool {
+        self.shared
+            .tunnel_handle
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_some()
     }
 
     /// Re-run the exit-IP check.
@@ -203,7 +292,7 @@ impl SayaDaemon {
         self.update_settings(settings)
     }
 
-    /// Switch the work mode (only `proxy` is available in this milestone).
+    /// Switch the work mode (`proxy` and `tun` are available).
     pub fn set_work_mode(&self, mode: WorkMode) -> Result<(), DaemonError> {
         if !work_mode_supported(mode) {
             return Err(DaemonError::Unsupported(work_mode_unavailable(mode)));
@@ -225,12 +314,33 @@ impl SayaDaemon {
             .unwrap_or_else(|poison| poison.into_inner()) = settings.clone();
         self.manager.update_settings(settings.clone());
 
-        // Re-evaluate the system-proxy guard for the new settings.
-        if self.state() == DaemonState::Connected {
-            if settings.work_mode == WorkMode::Proxy && settings.system_proxy {
-                self.enable_proxy_if_needed();
+        // Re-evaluate guards for the new settings.
+        let connected = self.state() == DaemonState::Connected
+            || self.system_proxy_active()
+            || self.tunnel_active();
+        if connected {
+            if settings.work_mode == WorkMode::Proxy {
+                stop_tunnel(&self.shared);
+                if settings.system_proxy {
+                    self.enable_proxy_if_needed();
+                } else {
+                    self.restore_proxy();
+                }
+            } else if settings.work_mode.requires_tun() {
+                self.restore_proxy();
+                if let Err(err) = start_tunnel_if_needed(&self.shared, &settings) {
+                    emit_log(
+                        &self.shared,
+                        LogLevel::Error,
+                        format!(
+                            "Не удалось запустить TUN-туннель: {err}. Подключение будет остановлено."
+                        ),
+                    );
+                    self.manager.disconnect();
+                }
             } else {
                 self.restore_proxy();
+                stop_tunnel(&self.shared);
             }
         }
         Ok(())
@@ -246,10 +356,14 @@ impl SayaDaemon {
         restore_proxy(&self.shared);
     }
 
+    fn stop_tunnel(&self) {
+        stop_tunnel(&self.shared);
+    }
+
     /// Test hook: deliver an event through the same path as the TorManager.
     #[cfg(test)]
     fn deliver(&self, event: DaemonEvent) {
-        on_event(&self.shared, event);
+        on_event(&self.shared, &self.manager, event);
     }
 }
 
@@ -277,16 +391,13 @@ fn emit_log(shared: &DaemonShared, level: LogLevel, text: String) {
     );
 }
 
-/// Shared event handler: forwards events and applies system-proxy side effects.
-fn on_event(shared: &DaemonShared, event: DaemonEvent) {
-    let is_connected = matches!(
-        &event,
-        DaemonEvent::StateChanged { state, .. } if *state == DaemonState::Connected
-    );
-    let is_leaving_connected = matches!(
-        &event,
-        DaemonEvent::StateChanged { state, .. } if *state != DaemonState::Connected
-    );
+/// Shared event handler: forwards events and applies system-proxy / TUN
+/// guard side effects.
+fn on_event(shared: &DaemonShared, manager: &TorManager, event: DaemonEvent) {
+    let state_change = match &event {
+        DaemonEvent::StateChanged { state, .. } => Some(*state),
+        _ => None,
+    };
 
     if let DaemonEvent::Ports {
         socks,
@@ -302,12 +413,131 @@ fn on_event(shared: &DaemonShared, event: DaemonEvent) {
             Some(TorPorts::new(*socks, *http, *control));
     }
 
-    forward(shared, &event);
+    match state_change {
+        Some(DaemonState::Connected) => {
+            let settings = shared
+                .settings
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone();
+            match settings.work_mode {
+                WorkMode::Proxy => {
+                    forward(shared, &event);
+                    enable_proxy(shared);
+                }
+                mode if mode.requires_tun() => {
+                    // TUN mode never touches the WinINET system proxy. Start
+                    // the tunnel *before* announcing `Connected`: frontends
+                    // must never see Connected unless the tunnel is active.
+                    restore_proxy(shared);
+                    match start_tunnel_if_needed(shared, &settings) {
+                        Ok(started) => {
+                            forward(shared, &event);
+                            if started {
+                                if let Some(ports) = *shared
+                                    .last_ports
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner())
+                                {
+                                    emit_log(
+                                        shared,
+                                        LogLevel::Ok,
+                                        format!(
+                                            "TUN-туннель запущен: весь IPv4-трафик идёт через Tor (SOCKS5 127.0.0.1:{}), IPv6 блокируется.",
+                                            ports.socks
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            emit_log(
+                                shared,
+                                LogLevel::Error,
+                                format!(
+                                    "Не удалось запустить TUN-туннель: {err}. Подключение будет остановлено."
+                                ),
+                            );
+                            manager.disconnect();
+                        }
+                    }
+                }
+                _ => {
+                    forward(shared, &event);
+                    restore_proxy(shared);
+                }
+            }
+        }
+        Some(DaemonState::Disconnecting) | Some(DaemonState::Idle) => {
+            forward(shared, &event);
+            // Explicit disconnect / shutdown: restore everything.
+            stop_tunnel(shared);
+            restore_proxy(shared);
+        }
+        Some(_) => {
+            forward(shared, &event);
+            // Preparing / Connecting / Error: the system proxy is restored as
+            // before, while an active TUN tunnel stays in place and drops
+            // packets (fail-closed) during Tor auto-recovery or after an error.
+            restore_proxy(shared);
+        }
+        None => forward(shared, &event),
+    }
+}
 
-    if is_connected {
-        enable_proxy(shared);
-    } else if is_leaving_connected {
-        restore_proxy(shared);
+fn start_tunnel_if_needed(
+    shared: &DaemonShared,
+    settings: &Settings,
+) -> Result<bool, PlatformError> {
+    if !settings.work_mode.requires_tun() {
+        return Ok(false);
+    }
+    let Some(ports) = *shared
+        .last_ports
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+    else {
+        return Ok(false);
+    };
+    let mut slot = shared
+        .tunnel_handle
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if let Some(handle) = slot.as_ref() {
+        // Already running (e.g. after Tor auto-recovery): refresh the SOCKS port.
+        handle.set_socks_port(ports.socks);
+        return Ok(false);
+    }
+    let ctx = TunnelStartContext {
+        socks_port: ports.socks,
+        backup_path: shared.paths.tun_backup_file(),
+        saya_bin: Some(shared.paths.bin_dir()),
+    };
+    let handle = shared.tunnel.start(ctx)?;
+    *slot = Some(handle);
+    Ok(true)
+}
+
+fn stop_tunnel(shared: &DaemonShared) {
+    let handle = shared
+        .tunnel_handle
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .take();
+    let Some(handle) = handle else {
+        return;
+    };
+    match handle.stop() {
+        Ok(()) => emit_log(
+            shared,
+            LogLevel::Info,
+            "TUN-туннель остановлен, маршруты и DNS восстановлены.".to_owned(),
+        ),
+        Err(err) => emit_log(
+            shared,
+            LogLevel::Warn,
+            format!("Не удалось полностью восстановить маршруты/DNS TUN: {err}"),
+        ),
     }
 }
 
@@ -408,33 +638,115 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct FakeTunnelState {
+        recovered: Mutex<u32>,
+        stale_result: AtomicBool,
+        fail_start: AtomicBool,
+        starts: Mutex<Vec<u16>>,
+        stops: Mutex<Vec<u16>>,
+        set_ports: Mutex<Vec<u16>>,
+    }
+
+    struct FakeTunnel(Arc<FakeTunnelState>);
+
+    struct FakeTunnelHandle {
+        state: Arc<FakeTunnelState>,
+        socks_port: u16,
+    }
+
+    impl TunnelHandle for FakeTunnelHandle {
+        fn set_socks_port(&self, port: u16) {
+            self.state.set_ports.lock().unwrap().push(port);
+        }
+
+        fn stop(self: Box<Self>) -> Result<(), PlatformError> {
+            self.state.stops.lock().unwrap().push(self.socks_port);
+            Ok(())
+        }
+    }
+
+    impl TunnelBackend for FakeTunnel {
+        fn recover_stale(&self, _backup: &Path) -> bool {
+            *self.0.recovered.lock().unwrap() += 1;
+            self.0.stale_result.load(Ordering::SeqCst)
+        }
+
+        fn start(&self, ctx: TunnelStartContext) -> Result<Box<dyn TunnelHandle>, PlatformError> {
+            if self.0.fail_start.load(Ordering::SeqCst) {
+                return Err(PlatformError::Other("fake tunnel failure".into()));
+            }
+            self.0.starts.lock().unwrap().push(ctx.socks_port);
+            Ok(Box::new(FakeTunnelHandle {
+                state: Arc::clone(&self.0),
+                socks_port: ctx.socks_port,
+            }))
+        }
+    }
+
     fn temp_paths() -> (tempfile::TempDir, AppPaths) {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths::new(dir.path().join("home"));
         (dir, paths)
     }
 
-    fn daemon_with_fake(
+    fn daemon_with_all(
         supported: bool,
         settings: Settings,
-    ) -> (tempfile::TempDir, SayaDaemon, Arc<FakeProxy>) {
+    ) -> (
+        tempfile::TempDir,
+        SayaDaemon,
+        Arc<FakeProxy>,
+        Arc<FakeTunnelState>,
+    ) {
         let (dir, paths) = temp_paths();
         let proxy = Arc::new(FakeProxy {
             supported,
             ..FakeProxy::default()
         });
-        let daemon = SayaDaemon::new(paths, settings, Box::new(SharedFake(Arc::clone(&proxy))));
+        let tunnel = Arc::new(FakeTunnelState::default());
+        let daemon = SayaDaemon::with_backends(
+            paths,
+            settings,
+            Box::new(SharedFake(Arc::clone(&proxy))),
+            Box::new(FakeTunnel(Arc::clone(&tunnel))),
+        );
+        (dir, daemon, proxy, tunnel)
+    }
+
+    fn daemon_with_fake(
+        supported: bool,
+        settings: Settings,
+    ) -> (tempfile::TempDir, SayaDaemon, Arc<FakeProxy>) {
+        let (dir, daemon, proxy, _tunnel) = daemon_with_all(supported, settings);
         (dir, daemon, proxy)
     }
 
+    fn ports_event(socks: u16) -> DaemonEvent {
+        DaemonEvent::Ports {
+            socks,
+            http: socks + 1,
+            control: socks + 2,
+            inbound: saya_core::InboundPorts::default(),
+        }
+    }
+
+    fn tunnel_settings() -> Settings {
+        Settings {
+            work_mode: WorkMode::Tun,
+            ..Settings::default()
+        }
+    }
+
     #[test]
-    fn work_mode_gating_allows_only_proxy() {
+    fn work_mode_gating_allows_proxy_and_tun() {
         assert!(work_mode_supported(WorkMode::Proxy));
-        assert!(!work_mode_supported(WorkMode::Tun));
+        assert!(work_mode_supported(WorkMode::Tun));
         assert!(!work_mode_supported(WorkMode::TunSplit));
         assert!(!work_mode_supported(WorkMode::Wireguard));
         assert!(!work_mode_supported(WorkMode::Shadowsocks));
-        assert!(work_mode_unavailable(WorkMode::Tun).contains("TUN"));
+        assert!(work_mode_unavailable(WorkMode::Tun).is_empty());
+        assert!(work_mode_unavailable(WorkMode::TunSplit).contains("TUN"));
     }
 
     #[test]
@@ -461,10 +773,20 @@ mod tests {
     #[test]
     fn set_work_mode_rejects_unimplemented() {
         let (_dir, daemon, _proxy) = daemon_with_fake(true, Settings::default());
-        let err = daemon.set_work_mode(WorkMode::Tun).unwrap_err();
+        let err = daemon.set_work_mode(WorkMode::TunSplit).unwrap_err();
         assert!(matches!(err, DaemonError::Unsupported(_)));
         assert_eq!(daemon.settings().work_mode, WorkMode::Proxy);
         daemon.set_work_mode(WorkMode::Proxy).unwrap();
+    }
+
+    #[test]
+    fn set_work_mode_accepts_tun_and_persists_settings() {
+        let (dir, daemon, _proxy) = daemon_with_fake(true, Settings::default());
+        daemon.set_work_mode(WorkMode::Tun).unwrap();
+        assert_eq!(daemon.settings().work_mode, WorkMode::Tun);
+        let saved = Settings::load(&daemon.shared.paths.settings_file()).unwrap();
+        assert_eq!(saved.work_mode, WorkMode::Tun);
+        drop(dir);
     }
 
     #[test]
@@ -503,18 +825,9 @@ mod tests {
     }
 
     #[test]
-    fn proxy_not_enabled_for_non_proxy_work_mode() {
-        let settings = Settings {
-            work_mode: WorkMode::Tun,
-            ..Settings::default()
-        };
-        let (_dir, daemon, proxy) = daemon_with_fake(true, settings);
-        daemon.deliver(DaemonEvent::Ports {
-            socks: 9150,
-            http: 9080,
-            control: 9151,
-            inbound: saya_core::InboundPorts::default(),
-        });
+    fn proxy_not_enabled_for_tun_work_mode_and_tunnel_starts() {
+        let (_dir, daemon, proxy, tunnel) = daemon_with_all(true, tunnel_settings());
+        daemon.deliver(ports_event(9150));
         daemon.deliver(DaemonEvent::StateChanged {
             state: DaemonState::Connected,
             message: "Подключено".into(),
@@ -522,6 +835,169 @@ mod tests {
         });
         assert!(!daemon.system_proxy_active());
         assert!(proxy.enabled.lock().unwrap().is_empty());
+        assert!(daemon.tunnel_active());
+        assert_eq!(*tunnel.starts.lock().unwrap(), vec![9150]);
+        assert_eq!(*tunnel.recovered.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn tun_tunnel_starts_on_connected_and_stops_on_disconnect() {
+        let (_dir, daemon, _proxy, tunnel) = daemon_with_all(true, tunnel_settings());
+        daemon.deliver(ports_event(9150));
+        daemon.deliver(DaemonEvent::StateChanged {
+            state: DaemonState::Connected,
+            message: String::new(),
+            hints: vec![],
+        });
+        assert!(daemon.tunnel_active());
+        // A second Connected (e.g. after auto-recovery) updates the port
+        // instead of starting a second tunnel.
+        daemon.deliver(ports_event(9155));
+        daemon.deliver(DaemonEvent::StateChanged {
+            state: DaemonState::Connected,
+            message: String::new(),
+            hints: vec![],
+        });
+        assert_eq!(*tunnel.starts.lock().unwrap(), vec![9150]);
+        assert_eq!(*tunnel.set_ports.lock().unwrap(), vec![9155]);
+
+        daemon.deliver(DaemonEvent::StateChanged {
+            state: DaemonState::Disconnecting,
+            message: String::new(),
+            hints: vec![],
+        });
+        assert!(!daemon.tunnel_active());
+        assert_eq!(*tunnel.stops.lock().unwrap(), vec![9150]);
+        // Idle is idempotent.
+        daemon.deliver(DaemonEvent::StateChanged {
+            state: DaemonState::Idle,
+            message: String::new(),
+            hints: vec![],
+        });
+        assert_eq!(*tunnel.stops.lock().unwrap(), vec![9150]);
+    }
+
+    #[test]
+    fn tun_tunnel_stays_fail_closed_during_tor_recovery_and_error() {
+        let (_dir, daemon, _proxy, tunnel) = daemon_with_all(true, tunnel_settings());
+        daemon.deliver(ports_event(9150));
+        daemon.deliver(DaemonEvent::StateChanged {
+            state: DaemonState::Connected,
+            message: String::new(),
+            hints: vec![],
+        });
+        // Tor died and auto-recovery started: tunnel must stay active so no
+        // traffic leaks outside Tor.
+        daemon.deliver(DaemonEvent::StateChanged {
+            state: DaemonState::Connecting,
+            message: "Восстановление соединения…".into(),
+            hints: vec![],
+        });
+        assert!(daemon.tunnel_active());
+        assert!(tunnel.stops.lock().unwrap().is_empty());
+        // Exhausted recovery attempts: still fail-closed until explicit stop.
+        daemon.deliver(DaemonEvent::StateChanged {
+            state: DaemonState::Error,
+            message: "Соединение с Tor прервано".into(),
+            hints: vec![],
+        });
+        assert!(daemon.tunnel_active());
+        assert!(tunnel.stops.lock().unwrap().is_empty());
+        // Explicit disconnect restores routes/DNS.
+        daemon.deliver(DaemonEvent::StateChanged {
+            state: DaemonState::Disconnecting,
+            message: String::new(),
+            hints: vec![],
+        });
+        assert!(!daemon.tunnel_active());
+        assert_eq!(*tunnel.stops.lock().unwrap(), vec![9150]);
+    }
+
+    #[test]
+    fn tun_start_failure_logs_error_and_keeps_no_handle() {
+        let (_dir, daemon, _proxy, tunnel) = daemon_with_all(true, tunnel_settings());
+        tunnel.fail_start.store(true, Ordering::SeqCst);
+        let rx = daemon.subscribe();
+        // Initial state event.
+        let _ = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        daemon.deliver(ports_event(9150));
+        daemon.deliver(DaemonEvent::StateChanged {
+            state: DaemonState::Connected,
+            message: String::new(),
+            hints: vec![],
+        });
+        assert!(!daemon.tunnel_active());
+        let mut saw_error = false;
+        while let Ok(event) = rx.try_recv() {
+            if let DaemonEvent::Log { level, text, .. } = event {
+                if level == LogLevel::Error && text.contains("TUN") {
+                    saw_error = true;
+                }
+            }
+        }
+        assert!(
+            saw_error,
+            "startup failure must be reported as an error log"
+        );
+    }
+
+    #[test]
+    fn stale_tunnel_recovery_reported_on_subscribe() {
+        let (dir, paths) = temp_paths();
+        let proxy = Arc::new(FakeProxy {
+            supported: false,
+            ..FakeProxy::default()
+        });
+        let tunnel = Arc::new(FakeTunnelState::default());
+        tunnel.stale_result.store(true, Ordering::SeqCst);
+        let daemon = SayaDaemon::with_backends(
+            paths,
+            tunnel_settings(),
+            Box::new(SharedFake(Arc::clone(&proxy))),
+            Box::new(FakeTunnel(Arc::clone(&tunnel))),
+        );
+        assert!(daemon.stale_tunnel_recovered());
+        assert_eq!(*tunnel.recovered.lock().unwrap(), 1);
+        let rx = daemon.subscribe();
+        let first = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(matches!(first, DaemonEvent::StateChanged { .. }));
+        let second = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        match second {
+            DaemonEvent::Log { level, text, .. } => {
+                assert_eq!(level, LogLevel::Info);
+                assert!(text.contains("TUN"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        drop(dir);
+    }
+
+    #[test]
+    fn switching_work_mode_while_connected_reconciles_tunnel_and_proxy() {
+        let (_dir, daemon, proxy, tunnel) = daemon_with_all(true, Settings::default());
+        daemon.deliver(ports_event(9080));
+        daemon.deliver(DaemonEvent::StateChanged {
+            state: DaemonState::Connected,
+            message: String::new(),
+            hints: vec![],
+        });
+        assert!(daemon.system_proxy_active());
+        assert!(!daemon.tunnel_active());
+
+        let mut settings = daemon.settings();
+        settings.work_mode = WorkMode::Tun;
+        daemon.update_settings(settings).unwrap();
+        assert!(!daemon.system_proxy_active());
+        assert_eq!(*proxy.enabled.lock().unwrap(), vec![(9081, 9080)]);
+        assert!(daemon.tunnel_active());
+        assert_eq!(*tunnel.starts.lock().unwrap(), vec![9080]);
+
+        let mut settings = daemon.settings();
+        settings.work_mode = WorkMode::Proxy;
+        daemon.update_settings(settings).unwrap();
+        assert!(daemon.system_proxy_active());
+        assert!(!daemon.tunnel_active());
+        assert_eq!(*tunnel.stops.lock().unwrap(), vec![9080]);
     }
 
     #[test]

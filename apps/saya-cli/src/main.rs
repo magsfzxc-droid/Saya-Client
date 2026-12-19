@@ -5,23 +5,23 @@
 
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use saya_core::{
-    country_name, AppPaths, DaemonEvent, DaemonState, LogLevel, Settings, TorMode, APP_NAME,
-    APP_VERSION,
+    country_name, AppPaths, DaemonEvent, DaemonState, LogLevel, Settings, TorMode, WorkMode,
+    APP_NAME, APP_VERSION,
 };
+use saya_daemon::SayaDaemon;
 use saya_net::{allocate_ports, local_port_is_open, TorPorts};
 use saya_platform::{
-    enable_system_proxy, get_current, has_backup, is_supported, process_alive, restore_stale_proxy,
-    restore_system_proxy,
+    get_current, has_backup, is_supported, process_alive, restore_stale_proxy, restore_system_proxy,
 };
 use saya_tor::{
     cleanup_stale_processes, fresh_bridges_age, load_tor_pid, normalize_bridge_lines,
-    resolve_install, TorManager,
+    resolve_install,
 };
 
 #[derive(Parser, Debug)]
@@ -54,6 +54,9 @@ struct ConnectArgs {
     /// Способ подключения Tor (по умолчанию из настроек)
     #[arg(long = "tor-mode", value_parser = parse_tor_mode_cli)]
     tor_mode: Option<TorMode>,
+    /// Режим работы: proxy или tun (по умолчанию из настроек; tun требует прав администратора)
+    #[arg(long = "work-mode", value_parser = parse_work_mode_cli)]
+    work_mode: Option<WorkMode>,
     /// Сколько секунд ждать подключения (по умолчанию 300)
     #[arg(long, default_value_t = 300)]
     timeout: u64,
@@ -66,6 +69,17 @@ struct ConnectArgs {
     /// Показывать технические сообщения Tor
     #[arg(long, short)]
     verbose: bool,
+}
+
+/// Parse a CLI work mode (only implemented modes are accepted).
+fn parse_work_mode_cli(value: &str) -> Result<WorkMode, String> {
+    match value {
+        "proxy" => Ok(WorkMode::Proxy),
+        "tun" => Ok(WorkMode::Tun),
+        other => Err(format!(
+            "неизвестный режим работы «{other}» (допустимы proxy, tun)"
+        )),
+    }
 }
 
 /// Parse a CLI Tor mode (the service-only `fresh` mode is not accepted).
@@ -168,15 +182,12 @@ fn effective_timeout(timeout: u64) -> u64 {
 // ------------------------------------------------------------------- connect
 
 struct ConnectCtx {
-    proxy_on: bool,
     connected_once: bool,
     connected_at: Instant,
     disconnect_sent: bool,
     exit_code: i32,
     last_pct: i32,
-    use_system_proxy: bool,
     verbose: bool,
-    paths: AppPaths,
 }
 
 #[derive(PartialEq, Eq)]
@@ -185,18 +196,7 @@ enum Action {
     Break,
 }
 
-fn restore_proxy(ctx: &mut ConnectCtx) {
-    if ctx.proxy_on && is_supported() {
-        if restore_system_proxy(&ctx.paths.proxy_backup_file()) {
-            println!("[инфо] Настройки системного прокси восстановлены.");
-        } else {
-            println!("[вним] Не удалось восстановить прокси.");
-        }
-        ctx.proxy_on = false;
-    }
-}
-
-fn handle_event(event: &DaemonEvent, ctx: &mut ConnectCtx, manager: &TorManager) -> Action {
+fn handle_event(event: &DaemonEvent, ctx: &mut ConnectCtx, daemon: &SayaDaemon) -> Action {
     match event {
         DaemonEvent::Log { level, text, .. } => {
             if *level == LogLevel::Debug && !ctx.verbose {
@@ -246,37 +246,21 @@ fn handle_event(event: &DaemonEvent, ctx: &mut ConnectCtx, manager: &TorManager)
                 message.as_str()
             };
             println!("[{}] {text}", state_ru(*state));
-            if *state != DaemonState::Connected {
-                restore_proxy(ctx);
-            }
             match state {
                 DaemonState::Connected => {
                     ctx.connected_once = true;
                     ctx.connected_at = Instant::now();
-                    if let Some(ports) = manager.ports() {
+                    if let Some(ports) = daemon.ports() {
                         println!(
                             "  SOCKS5: 127.0.0.1:{}   HTTP: 127.0.0.1:{}",
                             ports.socks, ports.http
                         );
-                        if ctx.use_system_proxy {
-                            match enable_system_proxy(
-                                ports.http,
-                                ports.socks,
-                                &ctx.paths.proxy_backup_file(),
-                                None,
-                            ) {
-                                Ok(_) => {
-                                    ctx.proxy_on = true;
-                                    println!(
-                                        "[ок] Системный прокси Windows включён (российские сайты \
-                                         идут напрямую, в обход Tor)."
-                                    );
-                                }
-                                Err(err) => {
-                                    println!("[вним] Не удалось включить системный прокси: {err}")
-                                }
-                            }
-                        }
+                    }
+                    if daemon.settings().work_mode.requires_tun() {
+                        println!(
+                            "[инфо] TUN-туннель активен: маршруты и DNS применяются, IPv6 \
+                             блокируется; прогресс и логи — в TUI (`saya-tui`)."
+                        );
                     }
                 }
                 DaemonState::Error => {
@@ -284,7 +268,7 @@ fn handle_event(event: &DaemonEvent, ctx: &mut ConnectCtx, manager: &TorManager)
                         println!("  - {hint}");
                     }
                     ctx.exit_code = 1;
-                    manager.shutdown(Duration::from_secs(8));
+                    daemon.shutdown(Duration::from_secs(8));
                     return Action::Break;
                 }
                 DaemonState::Idle => {
@@ -311,6 +295,10 @@ fn run_connect(paths: &AppPaths, mut settings: Settings, args: &ConnectArgs) -> 
         settings.tor_mode = mode;
         settings.sanitize();
     }
+    if let Some(work_mode) = args.work_mode {
+        settings.work_mode = work_mode;
+        settings.sanitize();
+    }
     let mode = settings.tor_mode;
     if mode == TorMode::Custom {
         if let Err(message) = check_custom_mode(&settings.custom_bridges) {
@@ -326,12 +314,12 @@ fn run_connect(paths: &AppPaths, mut settings: Settings, args: &ConnectArgs) -> 
         println!("[инфо] Восстановлены настройки системного прокси после прошлого запуска.");
     }
 
-    let use_system_proxy = settings.system_proxy && is_supported() && !args.no_system_proxy;
-    let (tx, rx) = mpsc::channel::<DaemonEvent>();
-    let sink: saya_tor::EventSink = Arc::new(move |event| {
-        let _ = tx.send(event);
-    });
-    let manager = TorManager::new(paths.clone(), settings.clone(), sink, None, false);
+    // The daemon owns the system proxy (only in `proxy` mode) and the TUN
+    // guard; `--no-system-proxy` disables the WinINET part for this run.
+    settings.system_proxy = settings.system_proxy && is_supported() && !args.no_system_proxy;
+    // CLI scripts keep the reference behaviour: no automatic Tor reconnect.
+    let daemon = SayaDaemon::with_platform_proxy_opts(paths.clone(), settings.clone(), false);
+    let rx = daemon.subscribe();
 
     let interrupted = Arc::new(AtomicBool::new(false));
     {
@@ -340,25 +328,23 @@ fn run_connect(paths: &AppPaths, mut settings: Settings, args: &ConnectArgs) -> 
     }
 
     println!(
-        "{APP_NAME} {APP_VERSION}: подключаюсь (режим {})…",
-        mode.as_str()
+        "{APP_NAME} {APP_VERSION}: подключаюсь (режим Tor {}, работа {})…",
+        mode.as_str(),
+        settings.work_mode.as_str()
     );
 
     let mut ctx = ConnectCtx {
-        proxy_on: false,
         connected_once: false,
         connected_at: Instant::now(),
         disconnect_sent: false,
         exit_code: 1,
         last_pct: -100,
-        use_system_proxy,
         verbose: args.verbose,
-        paths: paths.clone(),
     };
 
     let start = Instant::now();
     let timeout = effective_timeout(args.timeout);
-    manager.connect(Some(mode));
+    daemon.connect(Some(mode));
 
     let mut interrupted_flag = false;
     loop {
@@ -368,7 +354,7 @@ fn run_connect(paths: &AppPaths, mut settings: Settings, args: &ConnectArgs) -> 
         }
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(event) => {
-                if handle_event(&event, &mut ctx, &manager) == Action::Break {
+                if handle_event(&event, &mut ctx, &daemon) == Action::Break {
                     break;
                 }
             }
@@ -382,7 +368,7 @@ fn run_connect(paths: &AppPaths, mut settings: Settings, args: &ConnectArgs) -> 
                 {
                     ctx.disconnect_sent = true;
                     println!("Отключение…");
-                    manager.disconnect();
+                    daemon.disconnect();
                 }
             }
         }
@@ -392,7 +378,7 @@ fn run_connect(paths: &AppPaths, mut settings: Settings, args: &ConnectArgs) -> 
         {
             println!("[ошибка] Превышено время ожидания подключения.");
             ctx.disconnect_sent = true;
-            manager.disconnect();
+            daemon.disconnect();
         }
     }
 
@@ -400,12 +386,12 @@ fn run_connect(paths: &AppPaths, mut settings: Settings, args: &ConnectArgs) -> 
         println!();
         println!("Остановка по Ctrl+C…");
         ctx.disconnect_sent = true;
-        manager.disconnect();
+        daemon.disconnect();
         let deadline = Instant::now() + Duration::from_secs(12);
         while Instant::now() < deadline {
             match rx.recv_timeout(Duration::from_millis(300)) {
                 Ok(event) => {
-                    if handle_event(&event, &mut ctx, &manager) == Action::Break {
+                    if handle_event(&event, &mut ctx, &daemon) == Action::Break {
                         break;
                     }
                 }
@@ -415,8 +401,7 @@ fn run_connect(paths: &AppPaths, mut settings: Settings, args: &ConnectArgs) -> 
         }
     }
 
-    restore_proxy(&mut ctx);
-    manager.shutdown(Duration::from_secs(8));
+    daemon.shutdown(Duration::from_secs(8));
     if let Ok(current) = Settings::load(&paths.settings_file()) {
         let _ = current.save(&paths.settings_file());
     }
@@ -445,6 +430,7 @@ struct StatusInfo {
     control_open: bool,
     fresh_age_secs: Option<f64>,
     proxy_backup: bool,
+    tun_backup: bool,
     proxy_current: Option<bool>,
     proxy_supported: bool,
 }
@@ -508,6 +494,14 @@ fn format_status_report(info: &StatusInfo) -> String {
             "нет"
         }
     ));
+    out.push_str(&format!(
+        "Резервная копия маршрутов/DNS TUN: {}\n",
+        if info.tun_backup {
+            "есть"
+        } else {
+            "нет"
+        }
+    ));
     let proxy_now = if !info.proxy_supported {
         "недоступно"
     } else {
@@ -519,6 +513,10 @@ fn format_status_report(info: &StatusInfo) -> String {
     };
     out.push_str(&format!("Системный прокси сейчас: {proxy_now}\n"));
     out
+}
+
+fn load_tun_backup_state(paths: &AppPaths) -> bool {
+    tun_backup_present(&paths.tun_backup_file())
 }
 
 fn run_status(paths: &AppPaths) -> i32 {
@@ -550,6 +548,7 @@ fn run_status(paths: &AppPaths) -> i32 {
         control_open: local_port_is_open(settings.control_port, Duration::from_millis(200)),
         fresh_age_secs: fresh_bridges_age(paths),
         proxy_backup,
+        tun_backup: load_tun_backup_state(paths),
         proxy_current,
         proxy_supported,
     };
@@ -662,6 +661,25 @@ fn run_doctor(paths: &AppPaths) -> i32 {
         note: proxy_row.1,
     });
 
+    let tun_backup = paths.tun_backup_file();
+    let tun_note = if saya_platform::load_backup(&tun_backup).is_some() {
+        let _ =
+            saya_platform::recover_stale_tunnel(&saya_platform::CommandRouteBackend, &tun_backup);
+        "восстановлены маршруты/DNS TUN после прошлого запуска".to_owned()
+    } else {
+        match saya_platform::locate_wintun_runtime(Some(&paths.bin_dir())) {
+            Some(dll) => format!("wintun.dll найден: {}", dll.display()),
+            None => {
+                "wintun.dll не найден (нужен для режима tun; scripts/fetch-wintun.ps1)".to_owned()
+            }
+        }
+    };
+    rows.push(DoctorRow {
+        name: "TUN (Wintun)".into(),
+        ok: true,
+        note: tun_note,
+    });
+
     match resolve_install(paths, &settings.tor_dir) {
         Some(install) => rows.push(DoctorRow {
             name: "Tor Expert Bundle".into(),
@@ -697,7 +715,17 @@ fn run_disconnect(paths: &AppPaths) -> i32 {
     if is_supported() && has_backup(&backup) && restore_stale_proxy(&backup) {
         println!("Настройки системного прокси восстановлены.");
     }
+    let tun_backup = paths.tun_backup_file();
+    if tun_backup_present(&tun_backup) {
+        let _ =
+            saya_platform::recover_stale_tunnel(&saya_platform::CommandRouteBackend, &tun_backup);
+        println!("Маршруты и DNS TUN восстановлены.");
+    }
     0
+}
+
+fn tun_backup_present(path: &std::path::Path) -> bool {
+    saya_platform::load_backup(path).is_some()
 }
 
 fn run_restore_proxy(paths: &AppPaths) -> i32 {
@@ -813,6 +841,19 @@ mod tests {
     }
 
     #[test]
+    fn work_mode_parser_accepts_proxy_and_tun() {
+        assert_eq!(parse_work_mode_cli("proxy").unwrap(), WorkMode::Proxy);
+        assert_eq!(parse_work_mode_cli("tun").unwrap(), WorkMode::Tun);
+        assert!(parse_work_mode_cli("tun-split").is_err());
+        assert!(parse_work_mode_cli("wireguard").is_err());
+        let cli = Cli::try_parse_from(["saya", "connect", "--work-mode", "tun"]).unwrap();
+        match cli.command {
+            Commands::Connect(args) => assert_eq!(args.work_mode, Some(WorkMode::Tun)),
+            _ => panic!("expected connect"),
+        }
+    }
+
+    #[test]
     fn russian_state_and_level_mappings() {
         assert_eq!(state_ru(DaemonState::Preparing), "Подготовка");
         assert_eq!(state_ru(DaemonState::Connected), "Подключено");
@@ -896,6 +937,7 @@ mod tests {
             control_open: false,
             fresh_age_secs: Some(120.0),
             proxy_backup: true,
+            tun_backup: false,
             proxy_current: Some(true),
             proxy_supported: true,
         };
@@ -929,6 +971,7 @@ mod tests {
             control_open: false,
             fresh_age_secs: None,
             proxy_backup: false,
+            tun_backup: true,
             proxy_current: None,
             proxy_supported: false,
         };

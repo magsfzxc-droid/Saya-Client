@@ -17,6 +17,7 @@ path = "src/main.rs"
 clap = { version = "4", features = ["derive"] }
 ctrlc = "3"
 saya-core = { path = "../../crates/saya-core" }
+saya-daemon = { path = "../../crates/saya-daemon" }
 saya-net = { path = "../../crates/saya-net" }
 saya-platform = { path = "../../crates/saya-platform" }
 saya-tor = { path = "../../crates/saya-tor" }

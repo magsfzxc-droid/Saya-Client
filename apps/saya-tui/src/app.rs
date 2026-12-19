@@ -592,10 +592,21 @@ mod tests {
     }
 
     #[test]
-    fn mode_select_rejects_unavailable_mode() {
+    fn mode_select_allows_tun() {
         let mut app = make_app();
         app.screen = Screen::ModeSelect;
         app.mode_index = 1; // Tun
+        assert_eq!(app.on_key(key(KeyCode::Enter)), UiAction::SaveSettings);
+        assert_eq!(app.work_mode, WorkMode::Tun);
+        assert_eq!(app.settings.work_mode, WorkMode::Tun);
+        assert_eq!(app.screen, Screen::Main);
+    }
+
+    #[test]
+    fn mode_select_rejects_unavailable_mode() {
+        let mut app = make_app();
+        app.screen = Screen::ModeSelect;
+        app.mode_index = 2; // TunSplit
         assert_eq!(app.on_key(key(KeyCode::Enter)), UiAction::None);
         assert!(app.note.contains("TUN"));
         assert_eq!(app.work_mode, WorkMode::Proxy);

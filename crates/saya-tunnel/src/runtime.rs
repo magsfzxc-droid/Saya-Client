@@ -23,7 +23,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::Duration;
@@ -799,10 +799,23 @@ pub fn run_tunnel(
     config: TunnelConfig,
     shutdown: Arc<AtomicBool>,
 ) -> TunnelStats {
+    let port = Arc::new(AtomicU16::new(config.socks_port));
+    run_tunnel_with_port(device, config, port, shutdown)
+}
+
+/// Same as [`run_tunnel`], but the Tor SOCKS5 port is read from a shared
+/// atomic on every iteration so it can be updated after Tor auto-recovery.
+pub fn run_tunnel_with_port(
+    device: Box<dyn TunDevice>,
+    config: TunnelConfig,
+    socks_port: Arc<AtomicU16>,
+    shutdown: Arc<AtomicBool>,
+) -> TunnelStats {
     let read_timeout = config.read_timeout;
     let mut engine = TunnelEngine::new(config);
     let start = std::time::Instant::now();
     while !shutdown.load(Ordering::SeqCst) {
+        engine.set_socks_port(socks_port.load(Ordering::Relaxed));
         let now = start.elapsed().as_secs_f64();
         let outputs = match device.read_packet(read_timeout) {
             Some(packet) => engine.feed(&packet, now),
