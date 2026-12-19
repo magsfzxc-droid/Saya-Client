@@ -11,6 +11,8 @@ Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 Copy-Item (Join-Path $root "target\release\saya.exe") $stage
 Copy-Item (Join-Path $root "target\release\saya-tui.exe") $stage
+$sayad = Join-Path $root "target\release\sayad.exe"
+if (Test-Path $sayad) { Copy-Item $sayad $stage }
 Copy-Item (Join-Path $root "README.md"), (Join-Path $root "LICENSE") $stage
 $wintun = Join-Path $root "assets\wintun\amd64\wintun.dll"
 if (Test-Path $wintun) {
