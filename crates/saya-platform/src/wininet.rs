@@ -130,8 +130,22 @@ impl RegistryBackend for WindowsRegistry {
 }
 
 /// Whether the system proxy integration is available on this platform.
+///
+/// On Linux this means GNOME's GSettings schema is reachable through the
+/// `gsettings` tool.
 pub fn is_supported() -> bool {
-    cfg!(windows)
+    #[cfg(windows)]
+    {
+        true
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::gsettings_available()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        false
+    }
 }
 
 fn json_to_string(value: &Value) -> String {
@@ -205,12 +219,23 @@ pub fn get_current_with<B: RegistryBackend>(backend: &B) -> Result<ProxySettings
     })
 }
 
-/// Read the current Windows proxy parameters (empty defaults elsewhere).
+/// Read the current system proxy parameters (empty defaults when unavailable).
 pub fn get_current() -> Result<ProxySettings, PlatformError> {
-    if !is_supported() {
-        return Ok(ProxySettings::default());
+    #[cfg(windows)]
+    {
+        get_current_with(&WindowsRegistry)
     }
-    get_current_with(&WindowsRegistry)
+    #[cfg(target_os = "linux")]
+    {
+        if !crate::linux::gsettings_available() {
+            return Ok(ProxySettings::default());
+        }
+        crate::linux::read_gsettings_proxy().map(|snapshot| snapshot.to_proxy_settings())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        Ok(ProxySettings::default())
+    }
 }
 
 /// Whether a proxy backup file exists.
@@ -232,10 +257,9 @@ pub fn backup_info(backup_file: &Path) -> Option<Value> {
     }
 }
 
-fn write_backup(
-    backup_file: &Path,
-    data: &BTreeMap<String, RegistryValueSnapshot>,
-) -> Result<(), PlatformError> {
+/// Atomically write `bytes` to `backup_file` (temp file in the same directory
+/// followed by a rename).
+pub(crate) fn write_backup_bytes(backup_file: &Path, bytes: &[u8]) -> Result<(), PlatformError> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -244,8 +268,6 @@ fn write_backup(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
-    let bytes =
-        serde_json::to_vec_pretty(data).map_err(|err| PlatformError::Registry(err.to_string()))?;
     let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(
         ".proxy-backup-{}-{}.tmp",
@@ -258,6 +280,15 @@ fn write_backup(
         return Err(err.into());
     }
     Ok(())
+}
+
+fn write_backup(
+    backup_file: &Path,
+    data: &BTreeMap<String, RegistryValueSnapshot>,
+) -> Result<(), PlatformError> {
+    let bytes =
+        serde_json::to_vec_pretty(data).map_err(|err| PlatformError::Registry(err.to_string()))?;
+    write_backup_bytes(backup_file, &bytes)
 }
 
 fn merged_bypass(existing: &str) -> String {
@@ -391,39 +422,55 @@ fn broadcast() {
     }
 }
 
-#[cfg(not(windows))]
-fn broadcast() {}
-
-/// Enable the Windows system proxy.
+/// Enable the system proxy (WinINET registry on Windows, GNOME GSettings on
+/// Linux).
 pub fn enable_system_proxy(
     http_port: u16,
     socks_port: u16,
     backup_file: &Path,
     bypass: Option<&str>,
 ) -> Result<ProxySettings, PlatformError> {
-    if !is_supported() {
-        return Err(PlatformError::Unsupported(
-            "Windows system proxy is only available on Windows".into(),
-        ));
+    #[cfg(windows)]
+    {
+        let current = enable_with(&WindowsRegistry, http_port, socks_port, backup_file, bypass)?;
+        broadcast();
+        Ok(current)
     }
-    let current = enable_with(&WindowsRegistry, http_port, socks_port, backup_file, bypass)?;
-    broadcast();
-    Ok(current)
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::enable_gsettings_proxy(http_port, socks_port, backup_file, bypass)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (http_port, socks_port, backup_file, bypass);
+        Err(PlatformError::Unsupported(
+            "system proxy is not supported on this platform".into(),
+        ))
+    }
 }
 
-/// Restore Windows proxy settings saved in `backup_file`.
+/// Restore system proxy settings saved in `backup_file`.
 ///
 /// Returns `true` when a backup was present and processing was attempted.
 pub fn restore_system_proxy(backup_file: &Path) -> bool {
-    if !is_supported() {
-        return false;
-    }
-    match restore_with(&WindowsRegistry, backup_file) {
-        Ok(true) => {
-            broadcast();
-            true
+    #[cfg(windows)]
+    {
+        match restore_with(&WindowsRegistry, backup_file) {
+            Ok(true) => {
+                broadcast();
+                true
+            }
+            _ => false,
         }
-        _ => false,
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::restore_gsettings_proxy(backup_file)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = backup_file;
+        false
     }
 }
 

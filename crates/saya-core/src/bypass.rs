@@ -118,6 +118,34 @@ pub fn firefox_bypass() -> String {
     )
 }
 
+/// Bypass entries converted for GNOME `org.gnome.system.proxy ignore-hosts`.
+///
+/// GSettings matches domain suffixes with a leading dot (`.ru`) and IP ranges
+/// in CIDR form, unlike the Windows `*.ru` wildcards and `192.168.*` ranges.
+/// `<local>` is dropped because `localhost`/`127.0.0.1` are already present.
+pub fn gsettings_bypass() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for pattern in BYPASS_LOCAL_PATTERNS
+        .iter()
+        .chain(BYPASS_RU_PATTERNS.iter())
+    {
+        let entry = match *pattern {
+            "10.*" => "10.0.0.0/8".to_owned(),
+            "192.168.*" => "192.168.0.0/16".to_owned(),
+            "172.16.*" => "172.16.0.0/12".to_owned(),
+            other => match other.strip_prefix('*') {
+                // "*.ru" -> ".ru" (suffix match in GSettings ignore-hosts).
+                Some(suffix) => suffix.to_owned(),
+                None => other.to_owned(),
+            },
+        };
+        if !out.contains(&entry) {
+            out.push(entry);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,5 +182,36 @@ mod tests {
         let firefox = firefox_bypass();
         assert!(firefox.contains("*.ru, "));
         assert!(firefox.contains("127.0.0.1"));
+    }
+
+    #[test]
+    fn gsettings_bypass_uses_gsettings_syntax() {
+        let list = gsettings_bypass();
+        for expected in [
+            "localhost",
+            "127.0.0.1",
+            "10.0.0.0/8",
+            "192.168.0.0/16",
+            "172.16.0.0/12",
+            ".ru",
+            ".su",
+            ".xn--p1ai",
+            ".рф",
+            "vk.com",
+            "yandex.com",
+        ] {
+            assert!(
+                list.iter().any(|entry| entry.as_str() == expected),
+                "missing {expected}"
+            );
+        }
+        assert!(!list.iter().any(|entry| entry.as_str() == "<local>"));
+        assert!(list
+            .iter()
+            .all(|entry| !entry.contains('*') && !entry.contains(';')));
+        let mut unique = list.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), list.len());
     }
 }

@@ -145,7 +145,7 @@ struct ConnectArgs {
     /// Автоматически отключиться через N секунд после подключения
     #[arg(long)]
     duration: Option<u64>,
-    /// Не менять системный прокси Windows
+    /// Не менять системный прокси (WinINET на Windows, GSettings на Linux)
     #[arg(long = "no-system-proxy")]
     no_system_proxy: bool,
     /// Показывать технические сообщения Tor
@@ -416,7 +416,7 @@ fn run_connect(paths: &AppPaths, mut settings: Settings, args: &ConnectArgs) -> 
     }
 
     // The daemon owns the system proxy (only in `proxy` mode) and the TUN
-    // guard; `--no-system-proxy` disables the WinINET part for this run.
+    // guard; `--no-system-proxy` disables the system proxy part for this run.
     let use_system_proxy = settings.system_proxy && is_supported() && !args.no_system_proxy;
     settings.system_proxy = use_system_proxy;
     let daemon = if args.remote {
@@ -788,11 +788,23 @@ fn run_doctor(paths: &AppPaths) -> i32 {
             ),
             Err(err) => (false, err.to_string()),
         }
+    } else if cfg!(target_os = "linux") {
+        (
+            true,
+            "gsettings недоступен (нужен GNOME и схема org.gnome.system.proxy)".to_owned(),
+        )
     } else {
-        (true, "не Windows — системный прокси недоступен".to_owned())
+        (true, "системный прокси недоступен на этой ОС".to_owned())
+    };
+    let proxy_name = if cfg!(windows) {
+        "Системный прокси Windows"
+    } else if cfg!(target_os = "linux") {
+        "Системный прокси (GSettings)"
+    } else {
+        "Системный прокси"
     };
     rows.push(DoctorRow {
-        name: "Системный прокси Windows".into(),
+        name: proxy_name.into(),
         ok: proxy_row.0,
         note: proxy_row.1,
     });
@@ -802,16 +814,32 @@ fn run_doctor(paths: &AppPaths) -> i32 {
         let _ =
             saya_platform::recover_stale_tunnel(&saya_platform::CommandRouteBackend, &tun_backup);
         "восстановлены маршруты/DNS TUN после прошлого запуска".to_owned()
-    } else {
+    } else if cfg!(windows) {
         match saya_platform::locate_wintun_runtime(Some(&paths.bin_dir())) {
             Some(dll) => format!("wintun.dll найден: {}", dll.display()),
             None => {
                 "wintun.dll не найден (нужен для режима tun; scripts/fetch-wintun.ps1)".to_owned()
             }
         }
+    } else if cfg!(target_os = "linux") {
+        if std::path::Path::new(saya_platform::linux::LINUX_TUN_DEVICE).exists() {
+            "устройство /dev/net/tun доступно (для tun/tun-split нужны root или CAP_NET_ADMIN)"
+                .to_owned()
+        } else {
+            "устройство /dev/net/tun не найдено (загрузите модуль tun)".to_owned()
+        }
+    } else {
+        "TUN недоступен на этой ОС".to_owned()
+    };
+    let tun_name = if cfg!(windows) {
+        "TUN (Wintun)"
+    } else if cfg!(target_os = "linux") {
+        "TUN (/dev/net/tun)"
+    } else {
+        "TUN"
     };
     rows.push(DoctorRow {
-        name: "TUN (Wintun)".into(),
+        name: tun_name.into(),
         ok: true,
         note: tun_note,
     });
@@ -866,7 +894,14 @@ fn tun_backup_present(path: &std::path::Path) -> bool {
 
 fn run_restore_proxy(paths: &AppPaths) -> i32 {
     if !is_supported() {
-        println!("Системный прокси Windows доступен только на Windows.");
+        if cfg!(target_os = "linux") {
+            println!(
+                "Системный прокси GNOME (GSettings) недоступен: не найден gsettings или схема \
+                 org.gnome.system.proxy."
+            );
+        } else {
+            println!("Системный прокси недоступен на этой ОС.");
+        }
         return 0;
     }
     if restore_system_proxy(&paths.proxy_backup_file()) {

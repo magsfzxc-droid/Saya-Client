@@ -173,10 +173,16 @@ fn draw_info(frame: &mut Frame, area: Rect, app: &App) {
         Line::from(format!("Системный прокси: {system_proxy}")),
     ];
     if app.work_mode.requires_tun() {
-        lines.push(Line::from(
+        let tun_hint = if cfg!(windows) {
             "TUN: нужны права администратора и wintun.dll (scripts/fetch-wintun.ps1); \
-             весь IPv4-трафик идёт через Tor, IPv6 блокируется.",
-        ));
+             весь IPv4-трафик идёт через Tor, IPv6 блокируется."
+        } else if cfg!(target_os = "linux") {
+            "TUN: нужны root или CAP_NET_ADMIN (/dev/net/tun, iproute2); \
+             весь IPv4-трафик идёт через Tor, IPv6 блокируется."
+        } else {
+            "TUN: недоступен на этой ОС."
+        };
+        lines.push(Line::from(tun_hint));
     }
     frame.render_widget(Paragraph::new(lines).block(panel(" Состояние ")), area);
 }

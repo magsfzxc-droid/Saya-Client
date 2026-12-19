@@ -394,7 +394,17 @@ Shadowsocks и также выходит через Tor; TCP-сайты откр
       `saya-core::mirrors` выбирает артефакт `tor-expert-bundle-linux-x86_64-<ver>.tar.gz` и закреплённый
       SHA-256 для Linux x86_64 16.0.4 (`pinned_tor_sha256()`, `artifact_name_for()`). CI Linux-джоба теперь
       запускает тесты `saya-core`, `saya-ipc`, `saya-platform` (включая Unix-сокет/`flock`) и `saya-tor`.
-      Осталось: netlink/`rtnetlink` вместо CLI `ip`, системный прокси (GSettings/env), ручная проверка на Linux.
+      Системный прокси на Linux: GNOME GSettings (`gsettings`; схемы `org.gnome.system.proxy[.http|.https|.socks]`) —
+      `is_supported()` на Linux проверяет доступность схемы, `enable_system_proxy` сохраняет снимок ключей
+      (`mode`, `autoconfig-url`, `use-same-proxy`, `ignore-hosts`, host/port HTTP/HTTPS/SOCKS) в
+      `state/proxy_backup.json` и включает `mode=manual` с `127.0.0.1:<http>/<socks>`; `ignore-hosts` дополняется
+      `gsettings_bypass()` (`*.ru` → `.ru`, `10.*` → `10.0.0.0/8` и т.п.); `restore_system_proxy` возвращает
+      исходные ключи (при ошибке запись бэкапа сохраняется, битый бэкап удаляется). Чистые парсеры/рендер
+      GVariant (`parse_gsettings_string`, `parse_gsettings_u16`, `parse_gsettings_strv`, `format_gsettings_strv`)
+      и `gsettings_manual_snapshot` тестируются на всех платформах; `saya doctor`/UI учитывают Linux
+      (`/dev/net/tun`, GSettings). Переменные окружения (`ALL_PROXY` и т.п.) не задаются глобально — только
+      документация для ручного использования.
+      Осталось: netlink/`rtnetlink` вместо CLI `ip`, ручная проверка на Linux.
 - [ ] `saya-daemon` как systemd-сервис (или пользовательский процесс с `CAP_NET_ADMIN`/polkit), IPC через
       Unix-сокет с правами пользователя.
       Начато: транспорт `saya-platform/src/pipe.rs` (`IpcConnection`) — на Unix это Unix-domain сокет в
