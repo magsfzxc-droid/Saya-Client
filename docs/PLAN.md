@@ -335,7 +335,8 @@ Shadowsocks и также выходит через Tor; TCP-сайты откр
       ограничением ACL через `icacls`; `saya-platform/src/single_instance.rs` (named mutex
       `Local\SayaClientSingleInstance`); `saya-ipc` — протокол запросов/ответов/событий с length-prefixed JSON
       кадрами и тестами; `scripts/build-release.ps1` (portable zip), `deny.toml`. Осталось: транспорт named pipe
-      в `saya-platform` и отдельный бинарь `sayad`, `cargo audit`/CI. Single-instance lock уже подключён в
+      в `saya-platform` (сделано: `pipe.rs` — `CreateNamedPipeW` с DACL `SY/BA/OW`, `connect`, тест roundtrip) и
+      отдельный бинарь `sayad`, `cargo audit`/CI. Single-instance lock уже подключён в
       `saya-tui` и `saya connect` (второй экземпляр получает понятное сообщение и завершается).
 - [ ] Устойчивость: восстановление после kill/питания для прокси и маршрутов, повторные попытки, понятные
       сообщения об ошибках, отмена всех операций.

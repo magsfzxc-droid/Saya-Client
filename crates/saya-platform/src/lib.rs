@@ -9,6 +9,7 @@ pub mod dpapi;
 pub mod error;
 pub mod flow_pid;
 pub mod linux;
+pub mod pipe;
 pub mod process;
 pub mod single_instance;
 pub mod time;
