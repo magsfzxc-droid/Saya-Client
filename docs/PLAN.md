@@ -389,7 +389,12 @@ Shadowsocks и также выходит через Tor; TCP-сайты откр
       сброс — `resolvectl revert`), симлинк `/etc/resolv.conf` не трогается; иначе — прямая запись
       `/etc/resolv.conf`, при этом `TunBackup.original_dns_raw` сохраняет исходный файл целиком (search/options/
       комментарии) и восстанавливает его дословно (`snapshot_dns_raw`/`restore_dns_raw`, обратная совместимость
-      JSON). Осталось: netlink/`rtnetlink` вместо CLI `ip`, системный прокси (GSettings/env), ручная проверка на Linux.
+      JSON). Tor Bundle на Linux: имена бинарников платформенные (`TOR_EXE_FILE`/`LYREBIRD_EXE_FILE` —
+      `tor`/`lyrebird` против `tor.exe`/`lyrebird.exe`) в `bundle.rs`/`pid.rs`/`torrc.rs`/`downloader.rs`;
+      `saya-core::mirrors` выбирает артефакт `tor-expert-bundle-linux-x86_64-<ver>.tar.gz` и закреплённый
+      SHA-256 для Linux x86_64 16.0.4 (`pinned_tor_sha256()`, `artifact_name_for()`). CI Linux-джоба теперь
+      запускает тесты `saya-core`, `saya-ipc`, `saya-platform` (включая Unix-сокет/`flock`) и `saya-tor`.
+      Осталось: netlink/`rtnetlink` вместо CLI `ip`, системный прокси (GSettings/env), ручная проверка на Linux.
 - [ ] `saya-daemon` как systemd-сервис (или пользовательский процесс с `CAP_NET_ADMIN`/polkit), IPC через
       Unix-сокет с правами пользователя.
       Начато: транспорт `saya-platform/src/pipe.rs` (`IpcConnection`) — на Unix это Unix-domain сокет в

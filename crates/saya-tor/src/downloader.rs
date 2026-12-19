@@ -9,14 +9,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flate2::read::GzDecoder;
 use saya_core::{
-    artifact_name, artifact_urls, checksum_urls, listing_urls, AppPaths, PINNED_TOR_SHA256,
+    artifact_name, artifact_urls, checksum_urls, listing_urls, pinned_tor_sha256, AppPaths,
     PINNED_TOR_VERSION,
 };
 use saya_net::NetError;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::bundle::{make_install_from_root, resolve_install, version_key, TorInstall};
+use crate::bundle::{
+    make_install_from_root, resolve_install, version_key, TorInstall, TOR_EXE_FILE,
+};
 use crate::error::TorError;
 
 const MAX_ARCHIVE_BYTES: usize = 512 * 1024 * 1024;
@@ -148,7 +150,9 @@ pub fn parse_checksum_line(line: &str, filename: &str) -> Option<String> {
 
 fn fetch_expected_sha(version: &str, filename: &str, timeout: Duration) -> Option<String> {
     if version == PINNED_TOR_VERSION {
-        return Some(PINNED_TOR_SHA256.to_owned());
+        if let Some(sha) = pinned_tor_sha256() {
+            return Some(sha.to_owned());
+        }
     }
     for url in checksum_urls(version) {
         let Ok(response) = saya_net::direct_get(&url, timeout, CHECKSUM_MAX_BYTES) else {
@@ -529,8 +533,12 @@ where
         let runner = extracted
             .tor_exe
             .strip_prefix(&extract_dir)
-            .map(|relative| relative.to_string_lossy().replace('/', "\\"))
-            .unwrap_or_else(|_| "tor\\tor.exe".to_owned());
+            .map(|relative| {
+                relative
+                    .to_string_lossy()
+                    .replace('/', std::path::MAIN_SEPARATOR_STR)
+            })
+            .unwrap_or_else(|_| format!("tor{sep}{TOR_EXE_FILE}", sep = std::path::MAIN_SEPARATOR));
         let installed_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_secs())
@@ -662,6 +670,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bundle::LYREBIRD_EXE_FILE;
     use flate2::write::GzEncoder;
     use flate2::Compression;
     use std::io::Write as _;
@@ -723,10 +732,13 @@ mod tests {
     #[test]
     fn pinned_version_uses_pinned_sha_without_network() {
         let filename = artifact_name(PINNED_TOR_VERSION);
+        let expected = pinned_tor_sha256().map(str::to_owned);
         assert_eq!(
             fetch_expected_sha(PINNED_TOR_VERSION, &filename, DISCOVERY_TIMEOUT),
-            Some(PINNED_TOR_SHA256.to_owned())
+            expected
         );
+        #[cfg(any(windows, target_os = "linux"))]
+        assert!(expected.is_some());
     }
 
     #[test]
@@ -805,20 +817,19 @@ mod tests {
     #[test]
     fn safe_extract_writes_files_and_rejects_dangerous_entries() {
         let tmp = tempfile::tempdir().unwrap();
+        let tor_entry = format!("tor/{TOR_EXE_FILE}");
+        let lyre_entry = format!("tor/pluggable_transports/{LYREBIRD_EXE_FILE}");
         let valid = build_tar_gz(&[
-            ("tor/tor.exe", b"MZtor"),
-            ("tor/pluggable_transports/lyrebird.exe", b"MZlyre"),
+            (&tor_entry, b"MZtor"),
+            (&lyre_entry, b"MZlyre"),
             ("data/geoip", b"geoip"),
             ("data/geoip6", b"geoip6"),
         ]);
         let archive = write_archive(tmp.path(), "ok.tar.gz", &valid);
         let target = tmp.path().join("out");
         safe_extract(&archive, &target).unwrap();
-        assert_eq!(fs::read(target.join("tor/tor.exe")).unwrap(), b"MZtor");
-        assert_eq!(
-            fs::read(target.join("tor/pluggable_transports/lyrebird.exe")).unwrap(),
-            b"MZlyre"
-        );
+        assert_eq!(fs::read(target.join(&tor_entry)).unwrap(), b"MZtor");
+        assert_eq!(fs::read(target.join(&lyre_entry)).unwrap(), b"MZlyre");
         assert_eq!(fs::read(target.join("data/geoip")).unwrap(), b"geoip");
 
         for (index, (name, expected)) in [
@@ -876,12 +887,11 @@ mod tests {
             let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
             {
                 let mut builder = tar::Builder::new(&mut encoder);
+                let tor_entry = format!("tor/{TOR_EXE_FILE}");
+                let lyre_entry = format!("tor/pluggable_transports/{LYREBIRD_EXE_FILE}");
                 for (name, data) in [
-                    ("tor/tor.exe", b"MZtor".as_slice()),
-                    (
-                        "tor/pluggable_transports/lyrebird.exe",
-                        b"MZlyre".as_slice(),
-                    ),
+                    (tor_entry.as_str(), b"MZtor".as_slice()),
+                    (lyre_entry.as_str(), b"MZlyre".as_slice()),
                     ("data/geoip", b"geoip".as_slice()),
                     ("data/geoip6", b"geoip6".as_slice()),
                     ("payload.bin", payload.as_slice()),
@@ -984,7 +994,10 @@ mod tests {
         assert_eq!(marker["version"], "1.2.3");
         assert_eq!(marker["sha256"], digest.as_str());
         assert_eq!(marker["url"], url.as_str());
-        assert_eq!(marker["runner"], "tor\\tor.exe");
+        assert_eq!(
+            marker["runner"],
+            format!("tor{sep}{TOR_EXE_FILE}", sep = std::path::MAIN_SEPARATOR)
+        );
         assert!(marker["installed_at"].as_u64().unwrap() > 0);
 
         let found = crate::bundle::find_installed(&paths).unwrap();
@@ -1083,10 +1096,10 @@ mod tests {
         fs::create_dir_all(managed.join("tor/pluggable_transports")).unwrap();
         fs::create_dir_all(managed.join("data")).unwrap();
         for file in [
-            "tor/tor.exe",
-            "tor/pluggable_transports/lyrebird.exe",
-            "data/geoip",
-            "data/geoip6",
+            format!("tor/{TOR_EXE_FILE}"),
+            format!("tor/pluggable_transports/{LYREBIRD_EXE_FILE}"),
+            "data/geoip".to_owned(),
+            "data/geoip6".to_owned(),
         ] {
             fs::write(managed.join(file), b"x").unwrap();
         }
@@ -1099,10 +1112,10 @@ mod tests {
         fs::create_dir_all(manual.join("tor/pluggable_transports")).unwrap();
         fs::create_dir_all(manual.join("data")).unwrap();
         for file in [
-            "tor/tor.exe",
-            "tor/pluggable_transports/lyrebird.exe",
-            "data/geoip",
-            "data/geoip6",
+            format!("tor/{TOR_EXE_FILE}"),
+            format!("tor/pluggable_transports/{LYREBIRD_EXE_FILE}"),
+            "data/geoip".to_owned(),
+            "data/geoip6".to_owned(),
         ] {
             fs::write(manual.join(file), b"x").unwrap();
         }

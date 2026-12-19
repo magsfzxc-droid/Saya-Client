@@ -1,4 +1,5 @@
-//! Tor process supervision: `torrc` writing, `tor.exe` spawn, output capture
+//! Tor process supervision: `torrc` writing, Tor spawn (`tor.exe` on
+//! Windows, `tor` on Unix), output capture
 //! with log rotation, and graceful shutdown.
 //!
 //! Output is read by one thread per pipe (stdout and stderr) because safe Rust

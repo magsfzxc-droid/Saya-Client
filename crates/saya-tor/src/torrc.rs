@@ -256,7 +256,7 @@ pub fn build_torrc(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bundle::{make_install_from_root, TorInstall};
+    use crate::bundle::{make_install_from_root, TorInstall, LYREBIRD_EXE_FILE, TOR_EXE_FILE};
     use std::fs;
 
     fn fake_install(root: &Path) -> TorInstall {
@@ -264,8 +264,8 @@ mod tests {
         fs::create_dir_all(tor.join("pluggable_transports")).unwrap();
         fs::create_dir_all(root.join("data")).unwrap();
         for file in [
-            tor.join("tor.exe"),
-            tor.join("pluggable_transports").join("lyrebird.exe"),
+            tor.join(TOR_EXE_FILE),
+            tor.join("pluggable_transports").join(LYREBIRD_EXE_FILE),
             root.join("data").join("geoip"),
             root.join("data").join("geoip6"),
         ] {

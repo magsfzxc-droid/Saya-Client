@@ -3,9 +3,9 @@
 //!
 //! The selection rules are deliberately conservative: only the process from
 //! our own PID file (when its executable matches) and orphaned
-//! `tor.exe`/`lyrebird.exe` processes from the managed `bin` directory are
-//! treated as stale. Tor Browser and active instances of another Saya process
-//! are never touched.
+//! `tor`/`lyrebird` (`tor.exe`/`lyrebird.exe` on Windows) processes from the
+//! managed `bin` directory are treated as stale. Tor Browser and active
+//! instances of another Saya process are never touched.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -16,20 +16,20 @@ use saya_platform::{list_tor_processes, process_alive, terminate_process, TorPro
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::bundle::absolute_lexical;
+use crate::bundle::{absolute_lexical, LYREBIRD_EXE_FILE, TOR_EXE_FILE};
 
 /// Record stored in `state/tor.pid`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TorPidInfo {
-    /// PID of the spawned `tor.exe`.
+    /// PID of the spawned Tor process.
     pub pid: u32,
     /// PID of the managing Saya process that spawned Tor.
     #[serde(default)]
     pub owner_pid: Option<u32>,
-    /// Expected full path of `tor.exe`.
+    /// Expected full path of the Tor executable.
     #[serde(default)]
     pub tor_exe: String,
-    /// Expected full path of `lyrebird.exe` (empty when unknown).
+    /// Expected full path of `lyrebird` (empty when unknown).
     #[serde(default)]
     pub lyrebird_exe: String,
 }
@@ -147,15 +147,15 @@ fn path_basename(normalized: &str) -> String {
         .to_owned()
 }
 
-/// Choose PIDs of stale `tor.exe`/`lyrebird.exe` processes without touching
-/// active instances.
+/// Choose PIDs of stale Tor/`lyrebird` processes without touching active
+/// instances.
 ///
 /// `processes` is the snapshot from [`list_tor_processes`]. Selected are:
 /// 1. the process from the PID file when its executable matches the expected
 ///    set and the previous owner process (the Saya app that spawned it) is no
 ///    longer alive;
-/// 2. orphaned `tor.exe`/`lyrebird.exe` processes under `managed_bin` whose
-///    parent has exited or is itself a selected stale process.
+/// 2. orphaned Tor/`lyrebird` processes under `managed_bin` whose parent has
+///    exited or is itself a selected stale process.
 ///
 /// An active Tor of another running Saya instance is protected by the
 /// `owner_alive` check and by the live-parent check.
@@ -225,20 +225,22 @@ pub fn select_stale_pids(
 
     // 2. Orphaned processes from our managed `bin` directory.
     if !managed_prefix.is_empty() {
-        let is_managed = |exe: &str| -> Option<String> {
+        let is_managed = |exe: &str| -> Option<&'static str> {
             let normalized = norm_win_path(Path::new(exe));
             if !normalized.starts_with(&managed_prefix) {
                 return None;
             }
             let base = path_basename(&normalized);
-            if base == "tor.exe" || base == "lyrebird.exe" {
-                Some(base)
+            if base.eq_ignore_ascii_case(TOR_EXE_FILE) {
+                Some(TOR_EXE_FILE)
+            } else if base.eq_ignore_ascii_case(LYREBIRD_EXE_FILE) {
+                Some(LYREBIRD_EXE_FILE)
             } else {
                 None
             }
         };
 
-        // tor.exe first, then lyrebird.exe so that parents are known.
+        // Tor first, then lyrebird so that parents are known.
         for want_tor in [true, false] {
             for process in processes {
                 let pid = process.pid;
@@ -249,10 +251,10 @@ pub fn select_stale_pids(
                 let Some(base) = is_managed(&process.exe) else {
                     continue;
                 };
-                if want_tor && base != "tor.exe" {
+                if want_tor && base != TOR_EXE_FILE {
                     continue;
                 }
-                if !want_tor && base != "lyrebird.exe" {
+                if !want_tor && base != LYREBIRD_EXE_FILE {
                     continue;
                 }
                 // Active instance recorded in the PID file with a live owner.
@@ -268,8 +270,8 @@ pub fn select_stale_pids(
                     // Parent is another tor/lyrebird: live and not selected
                     // means it is an active Tor instance.
                     continue;
-                } else if base == "lyrebird.exe" {
-                    // Parent tor.exe already exited — this is an orphan.
+                } else if base == LYREBIRD_EXE_FILE {
+                    // Parent tor already exited — this is an orphan.
                     selected.push(pid);
                 } else if ppid != 0 && alive(ppid) {
                     // Parent (Saya/python) is still alive: likely another
@@ -375,13 +377,13 @@ mod tests {
             .bin_dir()
             .join("tor-16.0.4")
             .join("tor")
-            .join("tor.exe");
+            .join(TOR_EXE_FILE);
         let lyre = paths
             .bin_dir()
             .join("tor-16.0.4")
             .join("tor")
             .join("pluggable_transports")
-            .join("lyrebird.exe");
+            .join(LYREBIRD_EXE_FILE);
         (tor, lyre)
     }
 
@@ -518,10 +520,15 @@ mod tests {
         assert_eq!(pids, vec![300, 301]);
 
         // PID reused by a process with a different path — never kill.
+        let other_exe = _dir
+            .path()
+            .join("TorBrowser")
+            .join("Tor")
+            .join(TOR_EXE_FILE);
         let other = [TorProcess {
             pid: 400,
             ppid: 1,
-            exe: "C:\\Tor Browser\\Browser\\TorBrowser\\Tor\\tor.exe".to_owned(),
+            exe: other_exe.to_string_lossy().into_owned(),
         }];
         let reused = TorPidInfo {
             pid: 400,

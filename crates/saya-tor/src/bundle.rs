@@ -3,8 +3,8 @@
 //! A bundle is identified by its standard layout relative to a root directory:
 //!
 //! ```text
-//! <root>/tor/tor.exe
-//! <root>/tor/pluggable_transports/lyrebird.exe
+//! <root>/tor/tor            (tor.exe on Windows)
+//! <root>/tor/pluggable_transports/lyrebird   (lyrebird.exe on Windows)
 //! <root>/data/geoip
 //! <root>/data/geoip6
 //! <root>/tor/pluggable_transports/pt_config.json   (optional)
@@ -18,14 +18,28 @@ use std::path::{Component, Path, PathBuf};
 use saya_core::{AppPaths, FALLBACK_OBFS4_BRIDGES, FALLBACK_SNOWFLAKE_BRIDGES};
 use serde_json::Value;
 
+/// Tor executable file name inside a bundle (`tor.exe` on Windows).
+#[cfg(windows)]
+pub const TOR_EXE_FILE: &str = "tor.exe";
+/// Tor executable file name inside a bundle (`tor` on Unix).
+#[cfg(not(windows))]
+pub const TOR_EXE_FILE: &str = "tor";
+/// Pluggable-transport helper file name inside a bundle (`lyrebird.exe` on
+/// Windows).
+#[cfg(windows)]
+pub const LYREBIRD_EXE_FILE: &str = "lyrebird.exe";
+/// Pluggable-transport helper file name inside a bundle (`lyrebird` on Unix).
+#[cfg(not(windows))]
+pub const LYREBIRD_EXE_FILE: &str = "lyrebird";
+
 /// A usable Tor Expert Bundle installation (managed or manual).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TorInstall {
     /// Root directory of the bundle.
     pub root: PathBuf,
-    /// `tor/tor.exe`.
+    /// `tor/tor` (`tor/tor.exe` on Windows).
     pub tor_exe: PathBuf,
-    /// `tor/pluggable_transports/lyrebird.exe`.
+    /// `tor/pluggable_transports/lyrebird` (`lyrebird.exe` on Windows).
     pub lyrebird_exe: PathBuf,
     /// `data/geoip`.
     pub geoip: PathBuf,
@@ -107,11 +121,11 @@ fn is_file(path: &Path) -> bool {
 
 /// Build a [`TorInstall`] for the standard Expert Bundle layout under `root`.
 pub fn make_install_from_root(root: &Path, version: &str, source: &str) -> Option<TorInstall> {
-    let tor_exe = root.join("tor").join("tor.exe");
+    let tor_exe = root.join("tor").join(TOR_EXE_FILE);
     let lyrebird_exe = root
         .join("tor")
         .join("pluggable_transports")
-        .join("lyrebird.exe");
+        .join(LYREBIRD_EXE_FILE);
     let geoip = root.join("data").join("geoip");
     let geoip6 = root.join("data").join("geoip6");
     let pt_config_path = root
@@ -152,8 +166,8 @@ fn collect_first_layout_files(dir: &Path, found: &mut BTreeMap<&'static str, Pat
     files.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     for (lower, _name, path) in files {
         let slot: Option<&'static str> = match lower.as_str() {
-            "tor.exe" => Some("tor.exe"),
-            "lyrebird.exe" => Some("lyrebird.exe"),
+            name if name == TOR_EXE_FILE => Some(TOR_EXE_FILE),
+            name if name == LYREBIRD_EXE_FILE => Some(LYREBIRD_EXE_FILE),
             "geoip" => Some("geoip"),
             "geoip6" => Some("geoip6"),
             _ => None,
@@ -212,8 +226,8 @@ pub fn resolve_install_dir(folder: &Path) -> Option<TorInstall> {
 
     let mut found = BTreeMap::new();
     walk_layout(&folder, 0, 5, &mut found);
-    let tor_exe = found.remove("tor.exe")?;
-    let lyrebird_exe = found.remove("lyrebird.exe")?;
+    let tor_exe = found.remove(TOR_EXE_FILE)?;
+    let lyrebird_exe = found.remove(LYREBIRD_EXE_FILE)?;
     let geoip = found.remove("geoip")?;
     let geoip6 = found.remove("geoip6")?;
     let pt_config = lyrebird_exe
@@ -366,12 +380,12 @@ mod tests {
     }
 
     fn create_bundle(root: &Path) {
-        touch(&root.join("tor").join("tor.exe"));
+        touch(&root.join("tor").join(TOR_EXE_FILE));
         touch(
             &root
                 .join("tor")
                 .join("pluggable_transports")
-                .join("lyrebird.exe"),
+                .join(LYREBIRD_EXE_FILE),
         );
         touch(&root.join("data").join("geoip"));
         touch(&root.join("data").join("geoip6"));
@@ -482,7 +496,7 @@ mod tests {
         assert_eq!(install.source, "manual");
         assert_eq!(install.root, absolute_lexical(&direct));
 
-        // Candidate `folder/tor` as a root expects `folder/tor/tor/tor.exe`,
+        // Candidate `folder/tor` as a root expects `folder/tor/tor/tor`,
         // mirroring the Python fallback layout.
         let nested_std = tmp.path().join("with-tor-child");
         create_bundle(&nested_std.join("tor"));
@@ -495,8 +509,8 @@ mod tests {
         let bundle = root.join("a").join("b").join("bundle");
         create_bundle(&bundle);
         let install = resolve_install_dir(&root).unwrap();
-        assert!(install.tor_exe.ends_with("tor.exe"));
-        assert!(install.lyrebird_exe.ends_with("lyrebird.exe"));
+        assert!(install.tor_exe.ends_with(TOR_EXE_FILE));
+        assert!(install.lyrebird_exe.ends_with(LYREBIRD_EXE_FILE));
         assert!(install.geoip.ends_with("geoip"));
         assert!(install.geoip6.ends_with("geoip6"));
         assert_eq!(install.source, "manual");
@@ -504,12 +518,12 @@ mod tests {
         // Missing folder or incomplete folder.
         assert!(resolve_install_dir(&tmp.path().join("absent")).is_none());
         let incomplete = tmp.path().join("incomplete");
-        touch(&incomplete.join("tor").join("tor.exe"));
+        touch(&incomplete.join("tor").join(TOR_EXE_FILE));
         assert!(resolve_install_dir(&incomplete).is_none());
     }
 
     fn touch_flat(dir: &Path) {
-        for file in ["tor.exe", "lyrebird.exe", "geoip", "geoip6"] {
+        for file in [TOR_EXE_FILE, LYREBIRD_EXE_FILE, "geoip", "geoip6"] {
             touch(&dir.join(file));
         }
     }

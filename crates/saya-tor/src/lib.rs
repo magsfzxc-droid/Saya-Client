@@ -21,7 +21,7 @@ pub use bootstrap::{
 pub use bridges::{fetch_fresh_bridges_via_local, filter_fresh_bridges, normalize_bridge_lines};
 pub use bundle::{
     compare_versions, find_installed, make_install_from_root, resolve_install, resolve_install_dir,
-    version_key, TorInstall,
+    version_key, TorInstall, LYREBIRD_EXE_FILE, TOR_EXE_FILE,
 };
 pub use control::{authenticate_control, control_query, recv_reply, signal_shutdown};
 pub use downloader::{

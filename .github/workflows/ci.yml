@@ -35,4 +35,4 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test -p saya-core -p saya-ipc
+      - run: cargo test -p saya-core -p saya-ipc -p saya-platform -p saya-tor

@@ -7,10 +7,24 @@
 pub const PINNED_TOR_VERSION: &str = "16.0.4";
 
 /// SHA-256 of `tor-expert-bundle-windows-x86_64-16.0.4.tar.gz`.
-pub const PINNED_TOR_SHA256: &str =
+pub const PINNED_TOR_SHA256_WINDOWS_X64: &str =
     "a604c095282582fb7a466a47c945715f0ea148cbe8bbfe71a070970c702dbbd9";
+/// SHA-256 of `tor-expert-bundle-linux-x86_64-16.0.4.tar.gz`.
+pub const PINNED_TOR_SHA256_LINUX_X64: &str =
+    "a5ac5838df392c793e98170ff86b4de01d85e9ac11a6471e5c8b6b60c83fc6c7";
 
-/// Tor Expert Bundle mirror bases (Windows x86_64).
+/// Tor Expert Bundle platform triple used in release artifact names on
+/// Windows.
+#[cfg(windows)]
+pub const BUNDLE_PLATFORM: &str = "windows-x86_64";
+/// Tor Expert Bundle platform triple used in release artifact names on Linux.
+#[cfg(target_os = "linux")]
+pub const BUNDLE_PLATFORM: &str = "linux-x86_64";
+/// Fallback platform triple for builds without a dedicated bundle target.
+#[cfg(not(any(windows, target_os = "linux")))]
+pub const BUNDLE_PLATFORM: &str = "windows-x86_64";
+
+/// Tor Expert Bundle mirror bases.
 pub const MIRROR_BASES: [&str; 4] = [
     "https://ftp.academiccomputerclub.se/mirror/torproject.org/dist/torbrowser",
     "https://sourceforge.net/projects/tor-browser.mirror/files",
@@ -18,9 +32,31 @@ pub const MIRROR_BASES: [&str; 4] = [
     "https://tor.eff.org/dist/torbrowser",
 ];
 
-/// Windows x86_64 Tor Expert Bundle archive name for `version`.
+/// Tor Expert Bundle archive name for `version` and `platform`.
+pub fn artifact_name_for(platform: &str, version: &str) -> String {
+    format!("tor-expert-bundle-{platform}-{version}.tar.gz")
+}
+
+/// Tor Expert Bundle archive name for `version` on this platform.
 pub fn artifact_name(version: &str) -> String {
-    format!("tor-expert-bundle-windows-x86_64-{version}.tar.gz")
+    artifact_name_for(BUNDLE_PLATFORM, version)
+}
+
+/// SHA-256 of the pinned bundle for this platform, when a pinned release
+/// exists for it.
+pub fn pinned_tor_sha256() -> Option<&'static str> {
+    #[cfg(windows)]
+    {
+        Some(PINNED_TOR_SHA256_WINDOWS_X64)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Some(PINNED_TOR_SHA256_LINUX_X64)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        None
+    }
 }
 
 /// Download URLs for an exact Bundle version, in mirror order.
@@ -58,12 +94,37 @@ mod tests {
 
     #[test]
     fn pinned_release_metadata_is_consistent() {
-        assert_eq!(PINNED_TOR_SHA256.len(), 64);
-        assert!(PINNED_TOR_SHA256.bytes().all(|b| b.is_ascii_hexdigit()));
+        for sha in [PINNED_TOR_SHA256_WINDOWS_X64, PINNED_TOR_SHA256_LINUX_X64] {
+            assert_eq!(sha.len(), 64);
+            assert!(sha.bytes().all(|b| b.is_ascii_hexdigit()));
+        }
+        assert_eq!(
+            artifact_name_for("windows-x86_64", "16.0.4"),
+            "tor-expert-bundle-windows-x86_64-16.0.4.tar.gz"
+        );
+        assert_eq!(
+            artifact_name_for("linux-x86_64", "16.0.4"),
+            "tor-expert-bundle-linux-x86_64-16.0.4.tar.gz"
+        );
+        assert_eq!(
+            artifact_name("16.0.4"),
+            artifact_name_for(BUNDLE_PLATFORM, "16.0.4")
+        );
+        #[cfg(windows)]
         assert_eq!(
             artifact_name("16.0.4"),
             "tor-expert-bundle-windows-x86_64-16.0.4.tar.gz"
         );
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            artifact_name("16.0.4"),
+            "tor-expert-bundle-linux-x86_64-16.0.4.tar.gz"
+        );
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            let sha = pinned_tor_sha256().expect("pinned platform has a SHA-256");
+            assert_eq!(sha.len(), 64);
+        }
         let urls = artifact_urls(PINNED_TOR_VERSION);
         assert_eq!(urls.len(), 4);
         assert!(urls[0].starts_with(MIRROR_BASES[0]));

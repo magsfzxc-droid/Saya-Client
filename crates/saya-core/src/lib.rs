@@ -21,8 +21,9 @@ pub use constants::{country_name, APP_ID, APP_NAME, APP_VERSION, COUNTRY_RU};
 pub use error::CoreError;
 pub use events::{DaemonEvent, DaemonState, InboundKind, InboundPorts, LogLevel};
 pub use mirrors::{
-    artifact_name, artifact_urls, checksum_urls, listing_urls, MIRROR_BASES, PINNED_TOR_SHA256,
-    PINNED_TOR_VERSION,
+    artifact_name, artifact_name_for, artifact_urls, checksum_urls, listing_urls,
+    pinned_tor_sha256, BUNDLE_PLATFORM, MIRROR_BASES, PINNED_TOR_SHA256_LINUX_X64,
+    PINNED_TOR_SHA256_WINDOWS_X64, PINNED_TOR_VERSION,
 };
 pub use paths::AppPaths;
 pub use settings::{

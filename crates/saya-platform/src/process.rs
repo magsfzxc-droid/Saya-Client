@@ -1,13 +1,13 @@
 //! Process and path helpers used by the Tor supervisor.
 //!
 //! Windows implementations use Toolhelp32 snapshots, `OpenProcess` and
-//! `GetShortPathNameW`. On other platforms the stubs keep the workspace
-//! compiling; Linux support arrives in a later milestone.
+//! `GetShortPathNameW`; Linux uses `/proc` and POSIX signals; other platforms
+//! fall back to stubs.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// A running `tor.exe` or `lyrebird.exe` process.
+/// A running Tor or `lyrebird` process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TorProcess {
     pub pid: u32,
@@ -276,7 +276,10 @@ mod tests {
                 .unwrap_or_default()
                 .to_ascii_lowercase();
             assert!(
-                name == "tor.exe" || name == "lyrebird.exe",
+                matches!(
+                    name.as_str(),
+                    "tor" | "tor.exe" | "lyrebird" | "lyrebird.exe"
+                ),
                 "unexpected process {}",
                 proc.exe
             );
