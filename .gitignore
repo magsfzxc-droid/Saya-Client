@@ -7,3 +7,7 @@
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Wintun DLL is fetched by scripts/fetch-wintun.ps1 (signed binary, not vendored)
+/assets/wintun/**/wintun.dll
+/assets/wintun/LICENSE-WINTUN.txt

@@ -10,6 +10,7 @@ pub mod process;
 pub mod time;
 pub mod tun;
 pub mod wininet;
+pub mod wintun;
 
 pub use error::PlatformError;
 pub use process::{
@@ -22,8 +23,15 @@ pub use tun::{
     recover_stale_tunnel, restore_tun, save_backup, CommandRouteBackend, RouteBackend, RouteEntry,
     TunBackup, TUN_ADAPTER_NAME, TUN_DNS_ADDRESS, TUN_IPV4_ADDRESS, TUN_IPV4_PREFIX,
 };
+pub use wintun::{
+    adapter_guid, configure_adapter, find_wintun_dll, prefix_to_mask, wintun_dll_candidates,
+    TunDevice, ENV_WINTUN_DLL, SESSION_CAPACITY,
+};
+
 pub use wininet::{
     backup_info, enable_system_proxy, enable_with, get_current, get_current_with, has_backup,
     is_supported, restore_stale_proxy, restore_stale_with, restore_system_proxy, restore_with,
     ProxySettings, RegistryBackend, RegistryValue, RegistryValueSnapshot, WindowsRegistry,
 };
+#[cfg(windows)]
+pub use wintun::{WintunAdapter, WintunApi};

@@ -44,6 +44,8 @@ Saya Client распространяется по MIT. Ниже — компон
 | `shadowsocks`/`shadowsocks-crypto` (кандидат) | Shadowsocks AEAD | MIT |
 | `hickory-proto` | DNS-парсер | MIT/Apache-2.0 |
 | `windows` | Win32 API (WinINET, Wintun, таблицы процессов) | MIT/Apache-2.0 |
+| `windows-sys` | Win32 API (используется в проекте) | MIT/Apache-2.0 |
+| `libloading` | динамическая загрузка `wintun.dll` | ISC |
 | `ratatui`, `crossterm`, `clap` | TUI/CLI | MIT |
 | `tracing` | логи | MIT |
 
