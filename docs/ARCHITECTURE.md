@@ -191,8 +191,15 @@
   `ATYP=DOMAIN` (если адрес — fake-IP) или `ATYP=IP`; неблокирующий pump между smoltcp-сокетом и SOCKS-сокетом
   идёт с ограниченными буферами (`pending_limit`, backpressure через окно TCP), корректным полузакрытием (FIN)
   и таймаутом простоя; при ошибке `CONNECT` гость получает RST (fail closed).
-- **DirectEgress**: для правил `Direct` демон сам открывает TCP-соединение напрямую (системный резолвер для
-  доменов) и ретранслирует поток; соединение не проходит через Tor.
+- **PolicyEngine** (`saya-tunnel/src/policy.rs`): правила `settings.split_tunneling` компилируются в
+  case-insensitive matcher; path-правила приоритетнее name-правил; неизвестный владелец получает действие по
+  умолчанию политики. В runtime решение принимается на SYN, владелец ищется через `FlowOwnerLookup`
+  (`saya-platform/src/flow_pid.rs`: `GetExtendedTcpTable`/`GetExtendedUdpTable` +
+  `QueryFullProcessImageNameW`) и кэшируется в `Conn` до закрытия потока.
+- **DirectEgress**: для правил `Direct` коннектор `open_direct_tunnel` резолвит fake-IP домен системным
+  резолвером (адреса из `198.18.0.0/15` отфильтровываются) и открывает `TcpStream::connect_timeout` напрямую,
+  минуя Tor; поток ретранслируется тем же неблокирующим pump. Событие `RuleMatched` уходит в daemon через
+  `RuleEventSink` (без адресов назначения/доменов).
 - **MSS/MTU**: MTU TUN 1400–1420 (подобрать под Tor/мосты), clamp MSS для TCP.
 
 Маршруты и DNS применяются после успешного bootstrap Tor и запуска inbounds; при любом выходе guard

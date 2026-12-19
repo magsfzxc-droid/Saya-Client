@@ -22,13 +22,14 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Shutdown, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::Duration;
 
-use saya_platform::TunDevice;
+use saya_core::{RuleAction, SplitTunnelingSettings};
+use saya_platform::{FlowOwner, TunDevice};
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::tcp::{self, State as TcpState};
@@ -39,6 +40,7 @@ use crate::dns;
 use crate::fakeip::{FakeIpTable, DEFAULT_FAKE_IP_TTL};
 use crate::flow::{FlowKey, FlowLimits, FlowState, FlowTable, Proto};
 use crate::packet::{parse_ipv4, Ipv4Header, PROTO_TCP, PROTO_UDP, TCP_HEADER_LEN};
+use crate::policy::{FlowProcess, PolicyEngine};
 use crate::relay::{open_host_tunnel, resolve_target};
 use crate::udp::{handle_udp, UdpAction, DNS_PORT, TUN_LOCAL_ADDRESS};
 use crate::TUN_MTU;
@@ -82,6 +84,9 @@ pub struct TunnelConfig {
     pub read_timeout: Duration,
     /// MTU of the virtual interface.
     pub mtu: usize,
+    /// Split-tunneling configuration for `tun-split`; `None` means every flow
+    /// goes through Tor (`tun` mode).
+    pub split_tunneling: Option<SplitTunnelingSettings>,
 }
 
 impl Default for TunnelConfig {
@@ -97,8 +102,78 @@ impl Default for TunnelConfig {
             pending_limit: DEFAULT_PENDING_LIMIT,
             read_timeout: DEFAULT_READ_TIMEOUT,
             mtu: TUN_MTU,
+            split_tunneling: None,
         }
     }
+}
+
+/// Event emitted when a split-tunneling rule matched a flow owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleMatchEvent {
+    /// Process path/name/PID label (never a destination address or domain).
+    pub process: String,
+    /// Effective routing action.
+    pub action: RuleAction,
+}
+
+/// Callback used to deliver [`RuleMatchEvent`] to the daemon event bus.
+pub type RuleEventSink = Arc<dyn Fn(RuleMatchEvent) + Send + Sync>;
+
+/// Resolves the owning process of a guest TCP flow.
+pub trait FlowOwnerLookup: Send + Sync {
+    /// Look up the process that owns the local endpoint of the flow.
+    fn lookup_tcp(
+        &self,
+        local_addr: Ipv4Addr,
+        local_port: u16,
+        remote_addr: Ipv4Addr,
+        remote_port: u16,
+    ) -> Option<FlowOwner>;
+}
+
+/// Platform resolver backed by the OS connection tables (Windows IP Helper).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PlatformOwnerLookup;
+
+impl FlowOwnerLookup for PlatformOwnerLookup {
+    fn lookup_tcp(
+        &self,
+        local_addr: Ipv4Addr,
+        local_port: u16,
+        remote_addr: Ipv4Addr,
+        remote_port: u16,
+    ) -> Option<FlowOwner> {
+        saya_platform::lookup_tcp_owner(local_addr, local_port, remote_addr, remote_port)
+    }
+}
+
+/// Open a direct TCP connection for a `Direct` split-tunneling rule.
+///
+/// Hostnames are resolved by the system resolver; results from the fake-IP
+/// range are skipped when real addresses are available. The connection does
+/// not use Tor.
+pub fn open_direct_tunnel(host: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {
+    let all: Vec<SocketAddr> = (host, port).to_socket_addrs()?.collect();
+    if all.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no addresses resolved for direct connection",
+        ));
+    }
+    let real: Vec<SocketAddr> = all
+        .iter()
+        .copied()
+        .filter(|addr| !matches!(addr.ip(), IpAddr::V4(v4) if crate::fakeip::is_fake_ip(v4)))
+        .collect();
+    let candidates = if real.is_empty() { all } else { real };
+    let mut last_error = None;
+    for addr in candidates {
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(stream) => return Ok(stream),
+            Err(err) => last_error = Some(err),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| io::Error::other("connect failed")))
 }
 
 /// Counters exposed after [`run_tunnel`] stops.
@@ -108,6 +183,12 @@ pub struct TunnelStats {
     pub connections_total: u64,
     /// Connections aborted because the upstream could not be opened.
     pub connections_failed: u64,
+    /// Connections routed through Tor SOCKS5.
+    pub connections_tor: u64,
+    /// Connections routed directly (split-tunneling `Direct` action).
+    pub connections_direct: u64,
+    /// Split-tunneling rules that matched a flow owner.
+    pub rules_matched: u64,
     /// DNS queries answered over UDP.
     pub udp_dns_answered: u64,
     /// DNS queries answered over TCP.
@@ -216,8 +297,10 @@ impl TcpInfo {
 struct Conn {
     handle: SocketHandle,
     dst_port: u16,
-    /// Hostname/literal IP sent to Tor (None for the local DNS interceptor).
+    /// Hostname/literal IP sent to the egress (None for the local DNS interceptor).
     host: Option<String>,
+    /// Routing action decided at SYN time (`Tor` unless split tunneling says otherwise).
+    action: RuleAction,
     local_dns: bool,
     /// Whether the connector thread has been started / DNS handling is active.
     started: bool,
@@ -302,6 +385,9 @@ pub struct TunnelEngine {
     conns: HashMap<FlowKey, Conn>,
     fakeip: FakeIpTable,
     stats: TunnelStats,
+    policy: Option<PolicyEngine>,
+    rule_sink: Option<RuleEventSink>,
+    owner_lookup: Arc<dyn FlowOwnerLookup>,
 }
 
 impl TunnelEngine {
@@ -331,6 +417,10 @@ impl TunnelEngine {
             config.fake_ip_ttl as f64,
         );
         let sockets = SocketSet::new(Vec::new());
+        let policy = config
+            .split_tunneling
+            .as_ref()
+            .map(|split| PolicyEngine::new(split.policy, &split.rules));
         Self {
             config,
             iface,
@@ -340,7 +430,21 @@ impl TunnelEngine {
             conns: HashMap::new(),
             fakeip,
             stats: TunnelStats::default(),
+            policy,
+            rule_sink: None,
+            owner_lookup: Arc::new(PlatformOwnerLookup),
         }
+    }
+
+    /// Replace the flow-owner resolver (tests use a fake; production uses
+    /// [`PlatformOwnerLookup`]).
+    pub fn set_owner_lookup(&mut self, lookup: Arc<dyn FlowOwnerLookup>) {
+        self.owner_lookup = lookup;
+    }
+
+    /// Install a callback for `RuleMatched` notifications.
+    pub fn set_rule_sink(&mut self, sink: RuleEventSink) {
+        self.rule_sink = Some(sink);
     }
 
     /// Current configuration.
@@ -432,10 +536,45 @@ impl TunnelEngine {
                 let (host, _) = resolve_target(&self.fakeip, now, IpAddr::V4(ip.dst), tcp.dst_port);
                 Some(host)
             };
+            // Decide the split-tunneling action at SYN time and cache it on
+            // the connection until it closes. Without split configuration (or
+            // for the local DNS interceptor) everything except DNS uses Tor.
+            let mut action = RuleAction::Tor;
+            if !local_dns {
+                if let Some(policy) = &self.policy {
+                    let owner =
+                        self.owner_lookup
+                            .lookup_tcp(ip.src, tcp.src_port, ip.dst, tcp.dst_port);
+                    let process = owner.as_ref().map(|owner| {
+                        FlowProcess::with_name(owner.pid, owner.path.clone(), owner.name.clone())
+                    });
+                    let decision = policy.decide(process.as_ref());
+                    action = decision.action;
+                    if decision.matched.is_some() {
+                        self.stats.rules_matched += 1;
+                        if let Some(sink) = &self.rule_sink {
+                            let label = process
+                                .as_ref()
+                                .map(FlowProcess::display_label)
+                                .or_else(|| owner.as_ref().map(FlowOwner::label))
+                                .unwrap_or_else(|| "unknown".to_owned());
+                            sink(RuleMatchEvent {
+                                process: label,
+                                action,
+                            });
+                        }
+                    }
+                }
+                match action {
+                    RuleAction::Tor => self.stats.connections_tor += 1,
+                    RuleAction::Direct => self.stats.connections_direct += 1,
+                }
+            }
             let conn = Conn {
                 handle,
                 dst_port: tcp.dst_port,
                 host,
+                action,
                 local_dns,
                 started: false,
                 connector: None,
@@ -552,10 +691,14 @@ impl TunnelEngine {
                 let port = conn.dst_port;
                 let timeout = self.config.connect_timeout;
                 let socks_port = self.config.socks_port;
+                let action = conn.action;
                 let _ = std::thread::Builder::new()
                     .name("saya-tun-connect".to_owned())
                     .spawn(move || {
-                        let result = open_host_tunnel(socks_port, &host, port, timeout);
+                        let result = match action {
+                            RuleAction::Tor => open_host_tunnel(socks_port, &host, port, timeout),
+                            RuleAction::Direct => open_direct_tunnel(&host, port, timeout),
+                        };
                         let _ = tx.send(result);
                     });
                 conn.connector = Some(rx);
@@ -811,8 +954,23 @@ pub fn run_tunnel_with_port(
     socks_port: Arc<AtomicU16>,
     shutdown: Arc<AtomicBool>,
 ) -> TunnelStats {
+    run_tunnel_with_options(device, config, socks_port, shutdown, None)
+}
+
+/// Same as [`run_tunnel_with_port`] with an optional split-tunneling
+/// `RuleMatched` event sink.
+pub fn run_tunnel_with_options(
+    device: Box<dyn TunDevice>,
+    config: TunnelConfig,
+    socks_port: Arc<AtomicU16>,
+    shutdown: Arc<AtomicBool>,
+    rule_sink: Option<RuleEventSink>,
+) -> TunnelStats {
     let read_timeout = config.read_timeout;
     let mut engine = TunnelEngine::new(config);
+    if let Some(sink) = rule_sink {
+        engine.set_rule_sink(sink);
+    }
     let start = std::time::Instant::now();
     while !shutdown.load(Ordering::SeqCst) {
         engine.set_socks_port(socks_port.load(Ordering::Relaxed));
@@ -838,6 +996,7 @@ mod tests {
     use crate::fakeip::is_fake_ip;
     use crate::packet::{build_ipv4, build_udp, internet_checksum, PROTO_ICMP};
     use crate::udp::DNS_PORT;
+    use saya_core::{AppRule, MatchKind, SplitPolicy};
     use std::net::TcpListener;
     use std::sync::atomic::AtomicUsize;
     use std::time::Instant as StdInstant;
@@ -1174,14 +1333,24 @@ mod tests {
             if stream.read_exact(&mut head).is_err() {
                 return;
             }
-            assert_eq!(head[3], 3, "expected ATYP=DOMAIN");
-            let mut len = [0u8; 1];
-            stream.read_exact(&mut len).unwrap();
-            let mut host = vec![0u8; len[0] as usize];
-            stream.read_exact(&mut host).unwrap();
+            let host = match head[3] {
+                3 => {
+                    let mut len = [0u8; 1];
+                    stream.read_exact(&mut len).unwrap();
+                    let mut host = vec![0u8; len[0] as usize];
+                    stream.read_exact(&mut host).unwrap();
+                    String::from_utf8_lossy(&host).into_owned()
+                }
+                1 => {
+                    let mut octets = [0u8; 4];
+                    stream.read_exact(&mut octets).unwrap();
+                    Ipv4Addr::new(octets[0], octets[1], octets[2], octets[3]).to_string()
+                }
+                other => panic!("unexpected ATYP={other}"),
+            };
             let mut port_bytes = [0u8; 2];
             stream.read_exact(&mut port_bytes).unwrap();
-            assert_eq!(String::from_utf8_lossy(&host), expected_host);
+            assert_eq!(host, expected_host);
             assert_eq!(u16::from_be_bytes(port_bytes), expected_port);
             let _ = stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80]);
             seen_clone.store(1, Ordering::SeqCst);
@@ -1198,6 +1367,218 @@ mod tests {
             }
         });
         (port, seen)
+    }
+
+    /// Plain TCP echo server used as the "direct" destination.
+    fn spawn_direct_echo() -> (u16, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(AtomicUsize::new(0));
+        let seen_clone = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            seen_clone.store(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            loop {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if stream.write_all(&buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        (port, seen)
+    }
+
+    /// Install a mock owner resolver returning the same owner for every flow.
+    fn owner_lookup(owner: Option<FlowOwner>) -> Arc<dyn FlowOwnerLookup> {
+        struct MockOwner(Option<FlowOwner>);
+        impl FlowOwnerLookup for MockOwner {
+            fn lookup_tcp(
+                &self,
+                _local_addr: Ipv4Addr,
+                _local_port: u16,
+                _remote_addr: Ipv4Addr,
+                _remote_port: u16,
+            ) -> Option<FlowOwner> {
+                self.0.clone()
+            }
+        }
+        Arc::new(MockOwner(owner))
+    }
+
+    /// Complete a TCP handshake, send `payload` and collect the echoed bytes.
+    /// The connector thread may need a few ticks before data flows.
+    fn echo_roundtrip(client: &mut TestClient, payload: &[u8], timeout_ms: u64) -> Vec<u8> {
+        client.connect();
+        client.send(PSH | ACK, payload);
+        let mut echoed = Vec::new();
+        let mut expected_server_seq = client.ack;
+        let deadline = StdInstant::now() + Duration::from_millis(timeout_ms);
+        while StdInstant::now() < deadline && echoed.len() < payload.len() {
+            for packet in client.tick() {
+                if let Some(seg) = parse_tcp_owned(&packet) {
+                    if seg.src == client.dst && !seg.payload.is_empty() {
+                        if seg.seq == expected_server_seq {
+                            echoed.extend_from_slice(&seg.payload);
+                            expected_server_seq =
+                                expected_server_seq.wrapping_add(seg.payload.len() as u32);
+                        }
+                        let ack_end = seg.seq.wrapping_add(seg.payload.len() as u32);
+                        let _ = client.ack_server(ack_end);
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        client.ack = expected_server_seq;
+        echoed
+    }
+
+    fn split_settings(policy: SplitPolicy, rules: Vec<AppRule>) -> SplitTunnelingSettings {
+        SplitTunnelingSettings { policy, rules }
+    }
+
+    fn path_rule(app: &str, action: RuleAction) -> AppRule {
+        AppRule {
+            app: app.to_owned(),
+            action,
+            match_by: MatchKind::Path,
+        }
+    }
+
+    #[test]
+    fn split_direct_rule_connects_directly_without_tor() {
+        let (echo_port, direct_seen) = spawn_direct_echo();
+        let (socks_port, socks_seen) = spawn_socks_echo("127.0.0.1", echo_port);
+        let split = split_settings(
+            SplitPolicy::AllExceptListed,
+            vec![path_rule(r"C:\Apps\direct.exe", RuleAction::Direct)],
+        );
+        let mut engine = TunnelEngine::new(TunnelConfig {
+            socks_port,
+            split_tunneling: Some(split),
+            ..TunnelConfig::default()
+        });
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let events_clone = Arc::clone(&events);
+        engine.set_rule_sink(Arc::new(move |event| {
+            events_clone.lock().unwrap().push(event);
+        }));
+        engine.set_owner_lookup(owner_lookup(Some(FlowOwner::with_path(
+            7,
+            Some(r"C:\Apps\direct.exe".to_owned()),
+        ))));
+
+        // Resolve a hostname to a fake IP, then connect to it: the Direct
+        // connector resolves the hostname through the system resolver.
+        let fake = query_dns(&mut engine, "127.0.0.1", 0.5);
+        let mut client = TestClient::new(engine, fake, echo_port, 41000);
+        let echoed = echo_roundtrip(&mut client, b"direct", 1500);
+        assert_eq!(echoed, b"direct");
+        assert_eq!(direct_seen.load(Ordering::SeqCst), 1, "direct echo used");
+        assert_eq!(socks_seen.load(Ordering::SeqCst), 0, "Tor SOCKS untouched");
+        assert_eq!(client.engine.stats().connections_direct, 1);
+        assert_eq!(client.engine.stats().connections_tor, 0);
+        assert_eq!(client.engine.stats().rules_matched, 1);
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].action, RuleAction::Direct);
+        assert!(events[0].process.contains("direct.exe"));
+    }
+
+    #[test]
+    fn split_unknown_owner_falls_back_to_tor_default_not_direct() {
+        let (socks_port, socks_seen) = spawn_socks_echo("1.2.3.4", 80);
+        let split = split_settings(
+            SplitPolicy::AllExceptListed,
+            vec![path_rule(r"C:\Apps\direct.exe", RuleAction::Direct)],
+        );
+        let mut engine = TunnelEngine::new(TunnelConfig {
+            socks_port,
+            split_tunneling: Some(split),
+            ..TunnelConfig::default()
+        });
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let events_clone = Arc::clone(&events);
+        engine.set_rule_sink(Arc::new(move |event| {
+            events_clone.lock().unwrap().push(event);
+        }));
+        engine.set_owner_lookup(owner_lookup(None));
+
+        let mut client = TestClient::new(engine, Ipv4Addr::new(1, 2, 3, 4), 80, 41001);
+        let echoed = echo_roundtrip(&mut client, b"tor-default", 1500);
+        assert_eq!(echoed, b"tor-default");
+        assert_eq!(socks_seen.load(Ordering::SeqCst), 1, "default must use Tor");
+        assert!(events.lock().unwrap().is_empty());
+        assert_eq!(client.engine.stats().connections_tor, 1);
+        assert_eq!(client.engine.stats().connections_direct, 0);
+        assert_eq!(client.engine.stats().rules_matched, 0);
+    }
+
+    #[test]
+    fn split_only_listed_routes_matching_process_to_tor() {
+        let (socks_port, socks_seen) = spawn_socks_echo("1.2.3.4", 80);
+        let split = split_settings(
+            SplitPolicy::OnlyListed,
+            vec![path_rule(r"C:\Apps\torapp.exe", RuleAction::Tor)],
+        );
+        let mut engine = TunnelEngine::new(TunnelConfig {
+            socks_port,
+            split_tunneling: Some(split),
+            ..TunnelConfig::default()
+        });
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let events_clone = Arc::clone(&events);
+        engine.set_rule_sink(Arc::new(move |event| {
+            events_clone.lock().unwrap().push(event);
+        }));
+        engine.set_owner_lookup(owner_lookup(Some(FlowOwner::with_path(
+            8,
+            Some(r"C:\Apps\torapp.exe".to_owned()),
+        ))));
+
+        let mut client = TestClient::new(engine, Ipv4Addr::new(1, 2, 3, 4), 80, 41002);
+        let echoed = echo_roundtrip(&mut client, b"only-tor", 1500);
+        assert_eq!(echoed, b"only-tor");
+        assert_eq!(socks_seen.load(Ordering::SeqCst), 1);
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].action, RuleAction::Tor);
+        assert!(events[0].process.contains("torapp.exe"));
+    }
+
+    #[test]
+    fn split_only_listed_unlisted_process_goes_direct() {
+        let (echo_port, direct_seen) = spawn_direct_echo();
+        let (socks_port, socks_seen) = spawn_socks_echo("127.0.0.1", echo_port);
+        let split = split_settings(
+            SplitPolicy::OnlyListed,
+            vec![path_rule(r"C:\Apps\torapp.exe", RuleAction::Tor)],
+        );
+        let mut engine = TunnelEngine::new(TunnelConfig {
+            socks_port,
+            split_tunneling: Some(split),
+            ..TunnelConfig::default()
+        });
+        engine.set_owner_lookup(owner_lookup(Some(FlowOwner::with_path(
+            9,
+            Some(r"C:\Apps\browser.exe".to_owned()),
+        ))));
+        let fake = query_dns(&mut engine, "127.0.0.1", 0.5);
+        let mut client = TestClient::new(engine, fake, echo_port, 41003);
+        let echoed = echo_roundtrip(&mut client, b"default-direct", 1500);
+        assert_eq!(echoed, b"default-direct");
+        assert_eq!(direct_seen.load(Ordering::SeqCst), 1);
+        assert_eq!(socks_seen.load(Ordering::SeqCst), 0);
+        assert_eq!(client.engine.stats().connections_direct, 1);
+        assert_eq!(client.engine.stats().connections_tor, 0);
+        assert_eq!(client.engine.stats().rules_matched, 0);
     }
 
     /// Mock SOCKS5 server that rejects every CONNECT.
