@@ -10,17 +10,41 @@ use saya_daemon::{work_mode_supported, work_mode_unavailable};
 
 use crate::app::{App, Screen, SettingField, WORK_MODES};
 
+// Red-black Saya theme.
+const BG: Color = Color::Rgb(4, 4, 6);
+const PANEL_BG: Color = Color::Rgb(14, 8, 10);
+const RED: Color = Color::Rgb(226, 26, 38);
+const RED_BRIGHT: Color = Color::Rgb(255, 70, 78);
+const RED_DARK: Color = Color::Rgb(120, 16, 24);
+const TEXT: Color = Color::Rgb(238, 230, 232);
+const MUTED: Color = Color::Rgb(158, 112, 118);
+
+fn panel(title: &str) -> Block<'static> {
+    Block::default()
+        .borders(Borders::ALL)
+        .title(title.to_owned())
+        .border_style(Style::default().fg(RED))
+        .title_style(Style::default().fg(RED_BRIGHT).add_modifier(Modifier::BOLD))
+        .style(Style::default().bg(PANEL_BG).fg(TEXT))
+}
+
 fn state_color(app: &App) -> Color {
     match app.state {
-        saya_core::DaemonState::Connected => Color::Green,
-        saya_core::DaemonState::Error => Color::Red,
-        saya_core::DaemonState::Connecting | saya_core::DaemonState::Preparing => Color::Yellow,
-        _ => Color::Gray,
+        saya_core::DaemonState::Connected => RED_BRIGHT,
+        saya_core::DaemonState::Error => Color::Rgb(255, 0, 24),
+        saya_core::DaemonState::Connecting | saya_core::DaemonState::Preparing => {
+            Color::Rgb(235, 90, 96)
+        }
+        _ => MUTED,
     }
 }
 
 /// Render the whole UI for the current screen.
 pub fn draw(frame: &mut Frame, app: &App) {
+    let full = frame.area();
+    frame
+        .buffer_mut()
+        .set_style(full, Style::default().bg(BG).fg(TEXT));
     match app.screen {
         Screen::Main => draw_main(frame, app),
         Screen::ModeSelect => draw_mode_select(frame, app),
@@ -56,7 +80,7 @@ fn draw_main(frame: &mut Frame, app: &App) {
 
 fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     let title = format!(" {APP_NAME} {APP_VERSION} ");
-    let block = Block::default().borders(Borders::ALL).title(title);
+    let block = panel(title.as_str());
     let text = Line::from(vec![
         Span::styled(
             format!("{} ", app.state_label()),
@@ -154,10 +178,7 @@ fn draw_info(frame: &mut Frame, area: Rect, app: &App) {
              весь IPv4-трафик идёт через Tor, IPv6 блокируется.",
         ));
     }
-    frame.render_widget(
-        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(" Состояние ")),
-        area,
-    );
+    frame.render_widget(Paragraph::new(lines).block(panel(" Состояние ")), area);
 }
 
 fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
@@ -167,8 +188,8 @@ fn draw_progress(frame: &mut Frame, area: Rect, app: &App) {
         format!("{}% {}", app.progress, app.progress_detail)
     };
     let gauge = Gauge::default()
-        .block(Block::default().borders(Borders::ALL).title(" Загрузка "))
-        .gauge_style(Style::default().fg(Color::Cyan))
+        .block(panel(" Загрузка "))
+        .gauge_style(Style::default().fg(RED).bg(RED_DARK))
         .ratio(f64::from(app.progress.min(100)) / 100.0)
         .label(label);
     frame.render_widget(gauge, area);
@@ -182,12 +203,8 @@ fn draw_hints(frame: &mut Frame, area: Rect, app: &App) {
         .collect();
     frame.render_widget(
         Paragraph::new(lines)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(" Что можно сделать "),
-            )
-            .style(Style::default().fg(Color::Yellow)),
+            .block(panel(" Что можно сделать "))
+            .style(Style::default().fg(RED_BRIGHT).bg(PANEL_BG)),
         area,
     );
 }
@@ -203,7 +220,7 @@ fn draw_log(frame: &mut Frame, area: Rect, app: &App) {
         .collect();
     frame.render_widget(
         Paragraph::new(lines)
-            .block(Block::default().borders(Borders::ALL).title(" Журнал "))
+            .block(panel(" Журнал "))
             .wrap(Wrap { trim: false }),
         area,
     );
@@ -219,7 +236,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         "c-подкл d-откл r-IP m-режим a-приложения s-настройки p-прокси q-выход{note}"
     ));
     frame.render_widget(
-        Paragraph::new(text).style(Style::default().fg(Color::DarkGray)),
+        Paragraph::new(text).style(Style::default().fg(MUTED).bg(BG)),
         area,
     );
 }
@@ -236,20 +253,21 @@ fn draw_mode_select(frame: &mut Frame, app: &App) {
                 format!("{} — {}", mode.as_str(), work_mode_unavailable(*mode))
             };
             let style = if available {
-                Style::default()
+                Style::default().fg(RED_BRIGHT).bg(PANEL_BG)
             } else {
-                Style::default().fg(Color::DarkGray)
+                Style::default().fg(RED_DARK).bg(PANEL_BG)
             };
             ListItem::new(label).style(style)
         })
         .collect();
     let list = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Режим работы (↑/↓, Enter, Esc) "),
+        .block(panel(" Режим работы (↑/↓, Enter, Esc) "))
+        .highlight_style(
+            Style::default()
+                .fg(TEXT)
+                .bg(RED_DARK)
+                .add_modifier(Modifier::BOLD),
         )
-        .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
         .highlight_symbol("> ");
     let mut state = ratatui::widgets::ListState::default();
     state.select(Some(app.mode_index));
@@ -284,11 +302,7 @@ fn draw_apps(frame: &mut Frame, app: &App) {
     frame.render_widget(
         Paragraph::new(policy_text)
             .wrap(Wrap { trim: false })
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(" Приложения / split tunneling "),
-            ),
+            .block(panel(" Приложения / split tunneling ")),
         chunks[0],
     );
 
@@ -307,16 +321,21 @@ fn draw_apps(frame: &mut Frame, app: &App) {
                     MatchKind::Name => "имя файла",
                 };
                 let style = match rule.action {
-                    RuleAction::Direct => Style::default().fg(Color::Yellow),
-                    RuleAction::Tor => Style::default(),
+                    RuleAction::Direct => Style::default().fg(RED_BRIGHT),
+                    RuleAction::Tor => Style::default().fg(TEXT),
                 };
                 ListItem::new(format!("{}: [{}] ({kind})", rule.app, action)).style(style)
             })
             .collect()
     };
     let list = List::new(items)
-        .block(Block::default().borders(Borders::ALL).title(" Правила "))
-        .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+        .block(panel(" Правила "))
+        .highlight_style(
+            Style::default()
+                .fg(TEXT)
+                .bg(RED_DARK)
+                .add_modifier(Modifier::BOLD),
+        )
         .highlight_symbol("> ");
     let mut state = ratatui::widgets::ListState::default();
     if !split.rules.is_empty() {
@@ -338,19 +357,15 @@ fn draw_apps(frame: &mut Frame, app: &App) {
         "Добавляйте полные пути к exe; правила по имени файла менее безопасны.".to_owned()
     };
     let warning_style = if app.apps_input.is_some() {
-        Style::default().fg(Color::Cyan)
+        Style::default().fg(RED_BRIGHT).bg(PANEL_BG)
     } else {
-        Style::default().fg(Color::Yellow)
+        Style::default().fg(RED).bg(PANEL_BG)
     };
     frame.render_widget(
         Paragraph::new(warning)
             .wrap(Wrap { trim: false })
             .style(warning_style)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(" Ввод / предупреждение "),
-            ),
+            .block(panel(" Ввод / предупреждение ")),
         chunks[2],
     );
 
@@ -362,7 +377,7 @@ fn draw_apps(frame: &mut Frame, app: &App) {
         )
     };
     frame.render_widget(
-        Paragraph::new(hint).style(Style::default().fg(Color::DarkGray)),
+        Paragraph::new(hint).style(Style::default().fg(MUTED).bg(BG)),
         chunks[3],
     );
 }
@@ -387,12 +402,15 @@ fn draw_settings(frame: &mut Frame, app: &App) {
         })
         .collect();
     let list = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Настройки (↑/↓, ←/→, Enter, w-сохранить, Esc-назад) "),
+        .block(panel(
+            " Настройки (↑/↓, ←/→, Enter, w-сохранить, Esc-назад) ",
+        ))
+        .highlight_style(
+            Style::default()
+                .fg(TEXT)
+                .bg(RED_DARK)
+                .add_modifier(Modifier::BOLD),
         )
-        .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
         .highlight_symbol("> ");
     let mut state = ratatui::widgets::ListState::default();
     state.select(Some(app.settings_index));
@@ -406,10 +424,7 @@ fn draw_settings(frame: &mut Frame, app: &App) {
     } else {
         "←/→ — изменить, Enter — редактировать текст, w — сохранить и применить".to_owned()
     };
-    frame.render_widget(
-        Paragraph::new(help).block(Block::default().borders(Borders::ALL).title(" Подсказка ")),
-        chunks[1],
-    );
+    frame.render_widget(Paragraph::new(help).block(panel(" Подсказка ")), chunks[1]);
 }
 
 fn setting_value(app: &App, field: SettingField) -> String {
