@@ -1221,6 +1221,11 @@ dependencies = [
 [[package]]
 name = "saya-ipc"
 version = "0.1.0"
+dependencies = [
+ "saya-core",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "saya-net"
