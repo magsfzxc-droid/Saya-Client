@@ -82,6 +82,9 @@ saya apps add "C:\Apps\browser.exe" --via direct      # приложение н�
 saya apps add work.exe --via tor --by-name            # по имени файла (менее безопасно)
 saya apps remove "C:\Apps\browser.exe"
 saya apps policy only-listed                          # через Tor только перечисленные
+saya connect --work-mode shadowsocks                  # Shadowsocks AEAD вход (127.0.0.1:8388, TCP)
+saya shadowsocks                                       # ss:// URI текущего Shadowsocks-входа (содержит пароль)
+saya shadowsocks --json --out ss-saya.json            # JSON-профиль для Clash/sing-box
 saya status                         # состояние, порты, резервные копии прокси и TUN
 saya disconnect                     # остановить зависшие Tor, восстановить системный прокси и маршруты TUN
 saya restore-proxy                  # восстановить системный прокси из резервной копии

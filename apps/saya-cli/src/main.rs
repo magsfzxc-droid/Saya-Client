@@ -15,6 +15,7 @@ use saya_core::{
     Settings, SplitPolicy, TorMode, WorkMode, APP_NAME, APP_VERSION,
 };
 use saya_daemon::SayaDaemon;
+use saya_inbounds::{load_or_create_secrets, shadowsocks_profile_json, shadowsocks_uri};
 use saya_net::{allocate_ports, local_port_is_open, TorPorts};
 use saya_platform::{
     get_current, has_backup, is_supported, process_alive, restore_stale_proxy, restore_system_proxy,
@@ -49,6 +50,18 @@ enum Commands {
     RestoreProxy,
     /// Правила раздельного туннелирования по приложениям (режим tun-split)
     Apps(AppsArgs),
+    /// Показать или экспортировать конфиг Shadowsocks-входа (содержит пароль!)
+    Shadowsocks(ShadowsocksArgs),
+}
+
+#[derive(clap::Args, Debug)]
+struct ShadowsocksArgs {
+    /// Вывести JSON-профиль для Clash/sing-box вместо ss:// URI
+    #[arg(long)]
+    json: bool,
+    /// Записать конфиг в файл вместо вывода в консоль
+    #[arg(long)]
+    out: Option<std::path::PathBuf>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -133,8 +146,9 @@ fn parse_work_mode_cli(value: &str) -> Result<WorkMode, String> {
         "proxy" => Ok(WorkMode::Proxy),
         "tun" => Ok(WorkMode::Tun),
         "tun-split" => Ok(WorkMode::TunSplit),
+        "shadowsocks" => Ok(WorkMode::Shadowsocks),
         other => Err(format!(
-            "неизвестный режим работы «{other}» (допустимы proxy, tun, tun-split)"
+            "неизвестный режим работы «{other}» (допустимы proxy, tun, tun-split, shadowsocks)"
         )),
     }
 }
@@ -1001,6 +1015,47 @@ fn run_apps(paths: &AppPaths, args: AppsArgs) -> i32 {
     }
 }
 
+fn run_shadowsocks(paths: &AppPaths, args: ShadowsocksArgs) -> i32 {
+    let settings = Settings::load(&paths.settings_file()).unwrap_or_default();
+    let listen: std::net::SocketAddr = match settings.inbound.shadowsocks.listen.parse() {
+        Ok(addr) => addr,
+        Err(_) => {
+            println!(
+                "[ошибка] Некорректный inbound.shadowsocks.listen: {}",
+                settings.inbound.shadowsocks.listen
+            );
+            return 1;
+        }
+    };
+    let secrets = match load_or_create_secrets(&paths.inbounds_file()) {
+        Ok(secrets) => secrets,
+        Err(err) => {
+            println!("[ошибка] Не удалось получить секреты inbound: {err}");
+            return 1;
+        }
+    };
+    let method = settings.inbound.shadowsocks.method;
+    let text = if args.json {
+        shadowsocks_profile_json(listen, method, &secrets.shadowsocks_password)
+    } else {
+        shadowsocks_uri(listen, method, &secrets.shadowsocks_password)
+    };
+    if let Some(out) = args.out {
+        if let Err(err) = std::fs::write(&out, format!("{text}\n")) {
+            println!("[ошибка] Не удалось записать {}: {err}", out.display());
+            return 1;
+        }
+        println!("[ок] Конфиг Shadowsocks записан: {}", out.display());
+    } else {
+        println!("{text}");
+    }
+    println!("[вним] Конфиг содержит пароль Shadowsocks — не публикуйте его и не пишите в логи.");
+    println!(
+        "[инфо] Включите режим: saya connect --work-mode shadowsocks (UDP-ассоциация не поддерживается)."
+    );
+    0
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let paths = AppPaths::from_env();
@@ -1014,6 +1069,7 @@ fn main() -> ExitCode {
         Commands::Doctor => run_doctor(&paths),
         Commands::RestoreProxy => run_restore_proxy(&paths),
         Commands::Apps(args) => run_apps(&paths, args),
+        Commands::Shadowsocks(args) => run_shadowsocks(&paths, args),
     };
     ExitCode::from(code as u8)
 }
@@ -1108,6 +1164,10 @@ mod tests {
         assert_eq!(
             parse_work_mode_cli("tun-split").unwrap(),
             WorkMode::TunSplit
+        );
+        assert_eq!(
+            parse_work_mode_cli("shadowsocks").unwrap(),
+            WorkMode::Shadowsocks
         );
         assert!(parse_work_mode_cli("wireguard").is_err());
         let cli = Cli::try_parse_from(["saya", "connect", "--work-mode", "tun"]).unwrap();

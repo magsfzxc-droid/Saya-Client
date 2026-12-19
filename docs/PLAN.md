@@ -284,12 +284,24 @@ unit-тесты (включая сквозной TCP через мок-SOCKS5 и
   - экспорт клиентского конфига `wg-saya.conf` (Endpoint, PublicKey, AllowedIPs=0.0.0.0/0, DNS, MTU,
     PersistentKeepalive=25);
   - TUI/CLI экран/команда `wireguard`, показ конфига/ключа только по действию пользователя.
-- [ ] Shadowsocks-вход (`saya-inbounds::shadowsocks`):
+- [~] Shadowsocks-вход (`saya-inbounds::shadowsocks`):
   - AEAD `aes-256-gcm` и `chacha20-ietf-poly1305` (при поддержке библиотеки — `2022-blake3-aes-256-gcm`);
   - TCP-слушатель (listener) по умолчанию `127.0.0.1:8388`, пароль/ключ, разбор target (IPv4/domain/IPv6), TCP CONNECT в
     Tor SOCKS5 (домен — на разрешение Tor); UDP ASSOCIATE не поддерживается (корректный отказ);
   - экспорт `ss://` URI и JSON-профиля для Clash/sing-box/v2rayN;
   - TUI/CLI экран/команда `shadowsocks`.
+  - Прогресс (2026-12-19): `saya-inbounds/src/{shadowsocks,secrets}.rs` — AEAD `aes-256-gcm` и
+    `chacha20-ietf-poly1305` (legacy AEAD: EVP_BytesToKey MD5 → HKDF-SHA1 → чанки), TCP-слушатель
+    (loopback по умолчанию; LAN только с непустым паролем), разбор target IPv4/domain/IPv6, `CONNECT` в Tor
+    SOCKS5 с сохранением домена, лимит `DEFAULT_MAX_CONNECTIONS = 256`, счётчики, статус-колбэк; UDP ASSOCIATE
+    не поддерживается (`UDP_ASSOCIATE_SUPPORTED = false`, UDP-сокет не открывается); секреты в
+    `state/inbounds.json` (генерация пароля, best-effort ACL `icacls`, DPAPI — M6); экспорт `ss://` URI и
+    JSON-профиля (Clash/sing-box, `udp:false`). Daemon запускает inbound на `Connected` до публикации события и
+    останавливает на `Disconnecting`/`Idle`, транслирует `DaemonEvent::InboundStatus`; CLI:
+    `saya connect --work-mode shadowsocks`, `saya shadowsocks [--json] [--out FILE]` (секрет только по явной
+    команде), TUI: режим доступен в выборе, статусы inbound пишутся в журнал. 7 тестов `saya-inbounds`
+    (включая сквозной TCP через мок-SOCKS5 с проверкой домена) + тест daemon. Осталось по пункту: отдельный
+    TUI-экран экспорта конфига, событие статуса WireGuard/общий трейт `Inbound` (следующий пункт M5).
 - [ ] Общее: события статуса inbounds, счётчики подключений (без адресов назначения), лимиты, запрет запуска
       LAN-режима без аутентификации.
 

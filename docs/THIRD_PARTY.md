@@ -44,6 +44,7 @@ Saya Client распространяется по MIT. Ниже — компон
 | `shadowsocks`/`shadowsocks-crypto` (кандидат) | Shadowsocks AEAD | MIT | кандидат M5 |
 | `windows-sys` 0.61 | Win32 API (WinINET, Wintun, процессы, реестр) | MIT/Apache-2.0 | используется |
 | `libloading` | динамическая загрузка `wintun.dll` | ISC | используется |
+| `aes-gcm`, `chacha20poly1305`, `md-5`, `hkdf`, `sha1`, `rand`, `base64` | Shadowsocks AEAD (M5) | MIT/Apache-2.0 | используется |
 | `thiserror` | типизированные ошибки | MIT/Apache-2.0 | используется |
 | `clap`, `ctrlc` | CLI | MIT/Apache-2.0 | используется |
 | `ratatui`, `crossterm` | TUI | MIT | используется |

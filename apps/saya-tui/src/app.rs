@@ -283,7 +283,23 @@ impl App {
             DaemonEvent::RuleMatched { process, action } => {
                 self.push_log(format!("[правило] {process} → {}", action.as_str()));
             }
-            _ => {}
+            DaemonEvent::InboundStatus {
+                kind,
+                running,
+                listen,
+                connections,
+            } => {
+                self.push_log(format!(
+                    "[inbound] {}: {} {} (подключений: {connections})",
+                    kind.as_str(),
+                    listen,
+                    if running {
+                        "запущен"
+                    } else {
+                        "остановлен"
+                    }
+                ));
+            }
         }
     }
 

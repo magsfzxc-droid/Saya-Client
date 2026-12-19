@@ -7,8 +7,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod inbound;
 pub mod tunnel;
 
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -20,6 +22,10 @@ use saya_net::TorPorts;
 use saya_platform::PlatformError;
 use saya_tor::{EventSink, TorManager};
 
+pub use inbound::{
+    InboundBackend, InboundHandle, InboundStatusSink, InboundStatusSnapshot,
+    PlatformInboundBackend, ShadowsocksStartContext,
+};
 pub use tunnel::{PlatformTunnel, TunnelBackend, TunnelHandle, TunnelStartContext};
 
 /// Errors returned by daemon commands.
@@ -41,15 +47,19 @@ pub enum DaemonError {
 /// `proxy` (M2) and `tun` (M3) are implemented; `tun-split` and the VPN
 /// inbounds arrive in later milestones.
 pub const fn work_mode_supported(mode: WorkMode) -> bool {
-    matches!(mode, WorkMode::Proxy | WorkMode::Tun | WorkMode::TunSplit)
+    matches!(
+        mode,
+        WorkMode::Proxy | WorkMode::Tun | WorkMode::TunSplit | WorkMode::Shadowsocks
+    )
 }
 
 /// Human-readable reason a mode is unavailable.
 pub fn work_mode_unavailable(mode: WorkMode) -> String {
     match mode {
-        WorkMode::Proxy | WorkMode::Tun | WorkMode::TunSplit => String::new(),
+        WorkMode::Proxy | WorkMode::Tun | WorkMode::TunSplit | WorkMode::Shadowsocks => {
+            String::new()
+        }
         WorkMode::Wireguard => "WireGuard-вход будет добавлен в следующих версиях.".to_owned(),
-        WorkMode::Shadowsocks => "Shadowsocks-вход будет добавлен в следующих версиях.".to_owned(),
     }
 }
 
@@ -97,6 +107,8 @@ struct DaemonShared {
     tunnel: Box<dyn TunnelBackend>,
     tunnel_handle: Mutex<Option<Box<dyn TunnelHandle>>>,
     stale_tunnel_recovered: AtomicBool,
+    inbound: Box<dyn InboundBackend>,
+    inbound_handle: Mutex<Option<Box<dyn InboundHandle>>>,
 }
 
 /// In-process orchestrator.
@@ -131,6 +143,25 @@ impl SayaDaemon {
         tunnel: Box<dyn TunnelBackend>,
         auto_recover: bool,
     ) -> Self {
+        Self::with_all_backends(
+            paths,
+            settings,
+            proxy,
+            tunnel,
+            Box::new(PlatformInboundBackend),
+            auto_recover,
+        )
+    }
+
+    /// Create a daemon with explicit proxy, tunnel and inbound backends.
+    pub fn with_all_backends(
+        paths: AppPaths,
+        settings: Settings,
+        proxy: Box<dyn SystemProxy>,
+        tunnel: Box<dyn TunnelBackend>,
+        inbound: Box<dyn InboundBackend>,
+        auto_recover: bool,
+    ) -> Self {
         let settings = sanitize(settings);
         // Crash recovery for the TUN guard happens before anything else.
         let stale_tunnel_recovered = tunnel.recover_stale(&paths.tun_backup_file());
@@ -144,6 +175,8 @@ impl SayaDaemon {
             tunnel,
             tunnel_handle: Mutex::new(None),
             stale_tunnel_recovered: AtomicBool::new(stale_tunnel_recovered),
+            inbound,
+            inbound_handle: Mutex::new(None),
         });
         let (event_tx, event_rx) = mpsc::channel::<DaemonEvent>();
         let emit: EventSink = Arc::new(move |event| {
@@ -257,6 +290,7 @@ impl SayaDaemon {
     /// TUN tunnel down and restores routes/DNS.
     pub fn disconnect(&self) {
         self.manager.disconnect();
+        stop_inbound(&self.shared);
         self.stop_tunnel();
         self.restore_proxy();
     }
@@ -264,8 +298,18 @@ impl SayaDaemon {
     /// Stop everything and restore the system proxy and TUN routes/DNS.
     pub fn shutdown(&self, timeout: Duration) {
         self.manager.shutdown(timeout);
+        stop_inbound(&self.shared);
         self.stop_tunnel();
         self.restore_proxy();
+    }
+
+    /// Whether a VPN inbound (Shadowsocks/WireGuard) is currently running.
+    pub fn inbound_active(&self) -> bool {
+        self.shared
+            .inbound_handle
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_some()
     }
 
     /// Whether the TUN tunnel is currently active.
@@ -321,6 +365,7 @@ impl SayaDaemon {
             // path so the new policy takes effect immediately.
             let tunnel_changed = previous.work_mode != settings.work_mode
                 || previous.split_tunneling != settings.split_tunneling;
+            stop_inbound(&self.shared);
             match settings.work_mode {
                 WorkMode::Proxy => {
                     stop_tunnel(&self.shared);
@@ -349,6 +394,18 @@ impl SayaDaemon {
                 _ => {
                     self.restore_proxy();
                     stop_tunnel(&self.shared);
+                }
+            }
+            if settings.work_mode == WorkMode::Shadowsocks {
+                if let Err(err) = start_shadowsocks_if_needed(&self.shared, &settings) {
+                    emit_log(
+                        &self.shared,
+                        LogLevel::Error,
+                        format!(
+                            "Не удалось запустить Shadowsocks-вход: {err}. Подключение будет остановлено."
+                        ),
+                    );
+                    self.manager.disconnect();
                 }
             }
         }
@@ -471,6 +528,40 @@ fn on_event(shared: &Arc<DaemonShared>, manager: &TorManager, event: DaemonEvent
                         }
                     }
                 }
+                WorkMode::Shadowsocks => {
+                    restore_proxy(shared);
+                    match start_shadowsocks_if_needed(shared, &settings) {
+                        Ok(started) => {
+                            forward(shared, &event);
+                            if started {
+                                if let Some(ports) = *shared
+                                    .last_ports
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner())
+                                {
+                                    emit_log(
+                                        shared,
+                                        LogLevel::Ok,
+                                        format!(
+                                            "Shadowsocks-вход запущен на {} (выход через Tor SOCKS5 127.0.0.1:{}, UDP не поддерживается).",
+                                            settings.inbound.shadowsocks.listen, ports.socks
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            emit_log(
+                                shared,
+                                LogLevel::Error,
+                                format!(
+                                    "Не удалось запустить Shadowsocks-вход: {err}. Подключение будет остановлено."
+                                ),
+                            );
+                            manager.disconnect();
+                        }
+                    }
+                }
                 _ => {
                     forward(shared, &event);
                     restore_proxy(shared);
@@ -480,6 +571,7 @@ fn on_event(shared: &Arc<DaemonShared>, manager: &TorManager, event: DaemonEvent
         Some(DaemonState::Disconnecting) | Some(DaemonState::Idle) => {
             forward(shared, &event);
             // Explicit disconnect / shutdown: restore everything.
+            stop_inbound(shared);
             stop_tunnel(shared);
             restore_proxy(shared);
         }
@@ -565,6 +657,73 @@ fn stop_tunnel(shared: &DaemonShared) {
             LogLevel::Warn,
             format!("Не удалось полностью восстановить маршруты/DNS TUN: {err}"),
         ),
+    }
+}
+
+fn start_shadowsocks_if_needed(
+    shared: &Arc<DaemonShared>,
+    settings: &Settings,
+) -> Result<bool, PlatformError> {
+    if settings.work_mode != WorkMode::Shadowsocks {
+        return Ok(false);
+    }
+    let Some(ports) = *shared
+        .last_ports
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+    else {
+        return Ok(false);
+    };
+    let mut slot = shared
+        .inbound_handle
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if let Some(handle) = slot.as_ref() {
+        handle.set_socks_port(ports.socks);
+        return Ok(false);
+    }
+    let listen: SocketAddr = settings
+        .inbound
+        .shadowsocks
+        .listen
+        .parse()
+        .map_err(|_| PlatformError::Other("некорректный inbound.shadowsocks.listen".into()))?;
+    let secrets = saya_inbounds::load_or_create_secrets(&shared.paths.inbounds_file())
+        .map_err(|err| PlatformError::Other(format!("секреты inbound недоступны: {err}")))?;
+    let weak = Arc::downgrade(shared);
+    let status_sink: InboundStatusSink = Arc::new(move |snapshot: InboundStatusSnapshot| {
+        if let Some(shared) = weak.upgrade() {
+            forward(
+                &shared,
+                &DaemonEvent::InboundStatus {
+                    kind: saya_core::InboundKind::Shadowsocks,
+                    running: snapshot.running,
+                    listen: snapshot.listen,
+                    connections: snapshot.connections,
+                },
+            );
+        }
+    });
+    let ctx = ShadowsocksStartContext {
+        listen,
+        method: settings.inbound.shadowsocks.method,
+        password: secrets.shadowsocks_password,
+        socks_port: ports.socks,
+        status_sink,
+    };
+    let handle = shared.inbound.start_shadowsocks(ctx)?;
+    *slot = Some(handle);
+    Ok(true)
+}
+
+fn stop_inbound(shared: &DaemonShared) {
+    let handle = shared
+        .inbound_handle
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .take();
+    if let Some(handle) = handle {
+        handle.stop();
     }
 }
 
@@ -791,12 +950,96 @@ mod tests {
         assert!(work_mode_supported(WorkMode::Proxy));
         assert!(work_mode_supported(WorkMode::Tun));
         assert!(work_mode_supported(WorkMode::TunSplit));
+        assert!(work_mode_supported(WorkMode::Shadowsocks));
         assert!(!work_mode_supported(WorkMode::Wireguard));
-        assert!(!work_mode_supported(WorkMode::Shadowsocks));
-        for mode in [WorkMode::Proxy, WorkMode::Tun, WorkMode::TunSplit] {
+        for mode in [
+            WorkMode::Proxy,
+            WorkMode::Tun,
+            WorkMode::TunSplit,
+            WorkMode::Shadowsocks,
+        ] {
             assert!(work_mode_unavailable(mode).is_empty());
         }
         assert!(work_mode_unavailable(WorkMode::Wireguard).contains("WireGuard"));
+    }
+
+    #[derive(Default)]
+    struct FakeInboundState {
+        starts: Mutex<Vec<(u16, String)>>,
+        stops: Mutex<u32>,
+    }
+    struct FakeInbound(Arc<FakeInboundState>);
+    struct FakeInboundHandle {
+        state: Arc<FakeInboundState>,
+    }
+    impl InboundHandle for FakeInboundHandle {
+        fn set_socks_port(&self, _port: u16) {}
+        fn stop(self: Box<Self>) {
+            *self.state.stops.lock().unwrap() += 1;
+        }
+    }
+    impl InboundBackend for FakeInbound {
+        fn start_shadowsocks(
+            &self,
+            ctx: ShadowsocksStartContext,
+        ) -> Result<Box<dyn InboundHandle>, PlatformError> {
+            assert!(
+                !ctx.password.is_empty(),
+                "LAN/SS must always have a password"
+            );
+            self.0
+                .starts
+                .lock()
+                .unwrap()
+                .push((ctx.socks_port, ctx.listen.to_string()));
+            Ok(Box::new(FakeInboundHandle {
+                state: Arc::clone(&self.0),
+            }))
+        }
+    }
+
+    #[test]
+    fn shadowsocks_inbound_starts_with_tor_ports_and_stops_on_disconnect() {
+        let (dir, paths) = temp_paths();
+        let proxy = Arc::new(FakeProxy {
+            supported: true,
+            ..FakeProxy::default()
+        });
+        let tunnel = Arc::new(FakeTunnelState::default());
+        let inbound = Arc::new(FakeInboundState::default());
+        let settings = Settings {
+            work_mode: WorkMode::Shadowsocks,
+            ..Settings::default()
+        };
+        let daemon = SayaDaemon::with_all_backends(
+            paths,
+            settings,
+            Box::new(SharedFake(Arc::clone(&proxy))),
+            Box::new(FakeTunnel(Arc::clone(&tunnel))),
+            Box::new(FakeInbound(Arc::clone(&inbound))),
+            true,
+        );
+        daemon.deliver(ports_event(9150));
+        daemon.deliver(DaemonEvent::StateChanged {
+            state: DaemonState::Connected,
+            message: String::new(),
+            hints: vec![],
+        });
+        assert!(daemon.inbound_active());
+        assert!(!daemon.system_proxy_active());
+        assert_eq!(
+            *inbound.starts.lock().unwrap(),
+            vec![(9150, "127.0.0.1:8388".to_owned())]
+        );
+        assert!(daemon.shared.paths.inbounds_file().exists());
+        daemon.deliver(DaemonEvent::StateChanged {
+            state: DaemonState::Disconnecting,
+            message: String::new(),
+            hints: vec![],
+        });
+        assert!(!daemon.inbound_active());
+        assert_eq!(*inbound.stops.lock().unwrap(), 1);
+        drop(dir);
     }
 
     #[test]

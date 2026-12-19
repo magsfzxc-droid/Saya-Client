@@ -11,6 +11,7 @@ repository.workspace = true
 
 [dependencies]
 saya-core = { path = "../saya-core" }
+saya-inbounds = { path = "../saya-inbounds" }
 saya-net = { path = "../saya-net" }
 saya-platform = { path = "../saya-platform" }
 saya-tor = { path = "../saya-tor" }
