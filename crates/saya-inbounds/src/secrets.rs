@@ -53,8 +53,18 @@ pub fn generate_password() -> String {
 
 /// Load `state/inbounds.json`, creating it with generated secrets when missing.
 pub fn load_or_create_secrets(path: &Path) -> Result<InboundSecrets, SsError> {
+    const DPAPI_PREFIX: &[u8] = b"SAYA-DPAPI-V1\n";
     let mut secrets = match fs::read(path) {
-        Ok(bytes) => {
+        Ok(raw) => {
+            let bytes: Vec<u8> = if let Some(b64) = raw.strip_prefix(DPAPI_PREFIX) {
+                let encoded = std::str::from_utf8(b64).unwrap_or("").trim();
+                let blob = base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .unwrap_or_default();
+                saya_platform::unprotect(&blob).unwrap_or_default()
+            } else {
+                raw.clone()
+            };
             let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
             serde_json::from_slice::<InboundSecrets>(bytes).unwrap_or_default()
         }
@@ -96,8 +106,23 @@ pub fn save_secrets(path: &Path, secrets: &InboundSecrets) -> Result<(), SsError
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let bytes = serde_json::to_vec_pretty(secrets)
+    let json = serde_json::to_vec_pretty(secrets)
         .map_err(|err| SsError::Protocol(format!("secrets serialization failed: {err}")))?;
+    #[cfg(windows)]
+    let bytes = {
+        let blob = saya_platform::protect(&json)
+            .map_err(|err| SsError::Protocol(format!("DPAPI protect failed: {err}")))?;
+        let mut out = b"SAYA-DPAPI-V1\n".to_vec();
+        out.extend_from_slice(
+            base64::engine::general_purpose::STANDARD
+                .encode(&blob)
+                .as_bytes(),
+        );
+        out.push(b'\n');
+        out
+    };
+    #[cfg(not(windows))]
+    let bytes = json;
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, &bytes)?;
     fs::rename(&tmp, path)?;

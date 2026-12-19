@@ -1209,6 +1209,7 @@ dependencies = [
  "rand",
  "saya-core",
  "saya-net",
+ "saya-platform",
  "saya-tunnel",
  "serde",
  "serde_json",

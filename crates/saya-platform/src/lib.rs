@@ -5,14 +5,17 @@
 
 #![allow(unsafe_code)]
 
+pub mod dpapi;
 pub mod error;
 pub mod flow_pid;
 pub mod process;
+pub mod single_instance;
 pub mod time;
 pub mod tun;
 pub mod wininet;
 pub mod wintun;
 
+pub use dpapi::{protect, unprotect};
 pub use error::PlatformError;
 pub use flow_pid::{
     decode_addr, decode_port, find_tcp_owner_pid, find_udp_owner_pid, lookup_tcp_owner,
@@ -23,6 +26,7 @@ pub use process::{
     configure_hidden, kill_process_tree, list_tor_processes, process_alive, short_path,
     terminate_process, TorProcess,
 };
+pub use single_instance::SingleInstanceGuard;
 pub use time::local_timestamp;
 pub use tun::{
     all_tun_routes, apply_tun, clear_backup, default_tun_routes, ipv6_block_routes, load_backup,
