@@ -355,8 +355,9 @@ Shadowsocks и также выходит через Tor; TCP-сайты откр
       netlink (`rtnetlink`), DNS через `resolv.conf`/`systemd-resolved` с резервной копией, системный прокси
       (GSettings/переменные окружения — по согласованию), PID-таблицы через `/proc/net/*` + `/proc/<pid>/fd`.
   Начато: `saya-platform/src/linux.rs` — константы `/dev/net/tun`/`saya0`, чистые парсер/рендер `resolv.conf`
-  с тестом (кроссплатформенные); полная интеграция TUN/netlink/`resolv.conf`/systemd требует сборки и проверки
-  на Linux (в Windows-среде не компилируется под cfg(target_os = "linux")).
+  и парсер `/proc/net/tcp|udp` с выбором inode потока (2 теста, кроссплатформенные); полная интеграция
+  TUN/netlink/`resolv.conf`/systemd требует сборки и проверки на Linux (в Windows-среде не компилируется под
+  cfg(target_os = "linux")).
 - [ ] `saya-daemon` как systemd-сервис (или пользовательский процесс с `CAP_NET_ADMIN`/polkit), IPC через
       Unix-сокет с правами пользователя.
 - [ ] Пакетирование (deb/AppImage или статическая сборка), запуск TUI в Linux-терминале.
@@ -367,8 +368,9 @@ Shadowsocks и также выходит через Tor; TCP-сайты откр
 
 ### M8. Адаптация под Android
 
-- [ ] Оболочка на Kotlin/Compose с `VpnService`: TUN-дескриптор передаётся в Rust-ядро; системные разрешения и
-      foreground service.
+- [~] Оболочка на Kotlin/Compose с `VpnService`: TUN-дескриптор передаётся в Rust-ядро; системные разрешения и
+      foreground service. Начато: архитектурное решение и этапы — `docs/ANDROID.md` (Kotlin-код/UniFFI-крейт
+      ещё не созданы).
 - [ ] Раздельное туннелирование средствами Android: `VpnService.Builder.addAllowedApplication` /
       `addDisallowedApplication` (список приложений выбирается в UI).
 - [ ] Интеграция Rust-ядра через UniFFI/JNI; сборка `cdylib` под `arm64-v8a` (и при необходимости `x86_64`).
@@ -408,7 +410,8 @@ Shadowsocks и также выходит через Tor; TCP-сайты откр
 2. Криптобиблиотека WireGuard: `boringtun` или собственная сборка на примитивах (M5).
 3. Библиотека Shadowsocks: `shadowsocks`/`shadowsocks-crypto` или собственная AEAD-реализация (M5).
 4. Нужен ли OpenVPN-вход и в каком приоритете (после M5).
-5. Tor-бинарники для Android и способ интеграции (M8).
+5. Tor-бинарники для Android и способ интеграции (M8). Решение зафиксировано в `docs/ANDROID.md`: собственная
+   сборка официальных `tor`/`lyrebird` под Android ABI + UniFFI-ядро и `VpnService`-оболочка.
 6. GUI: egui или Tauri (после M6).
 7. Нужно ли шифрование всех настроек через DPAPI или только секретов inbounds (M6).
 
