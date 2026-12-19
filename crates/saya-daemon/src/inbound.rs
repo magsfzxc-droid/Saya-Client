@@ -4,7 +4,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use saya_core::ShadowsocksMethod;
-use saya_inbounds::{ShadowsocksInbound, ShadowsocksStatus, SsError};
+use saya_inbounds::{
+    ShadowsocksInbound, ShadowsocksStatus, SsError, WgError, WireguardInbound, WireguardKeys,
+    WireguardStatus,
+};
 use saya_platform::PlatformError;
 
 /// Snapshot emitted through the daemon event bus.
@@ -27,6 +30,15 @@ pub struct ShadowsocksStartContext {
     pub status_sink: InboundStatusSink,
 }
 
+/// Parameters for starting the WireGuard inbound.
+pub struct WireguardStartContext {
+    pub listen: SocketAddr,
+    pub mtu: u16,
+    pub socks_port: u16,
+    pub keys: WireguardKeys,
+    pub status_sink: InboundStatusSink,
+}
+
 /// A running inbound service.
 pub trait InboundHandle: Send {
     fn set_socks_port(&self, port: u16);
@@ -39,6 +51,24 @@ pub trait InboundBackend: Send + Sync {
         &self,
         ctx: ShadowsocksStartContext,
     ) -> Result<Box<dyn InboundHandle>, PlatformError>;
+
+    fn start_wireguard(
+        &self,
+        ctx: WireguardStartContext,
+    ) -> Result<Box<dyn InboundHandle>, PlatformError>;
+}
+
+struct PlatformWireguardHandle {
+    service: Arc<WireguardInbound>,
+}
+
+impl InboundHandle for PlatformWireguardHandle {
+    fn set_socks_port(&self, port: u16) {
+        self.service.set_socks_port(port);
+    }
+    fn stop(self: Box<Self>) {
+        self.service.stop();
+    }
 }
 
 /// Real Shadowsocks inbound backed by `saya-inbounds`.
@@ -79,6 +109,28 @@ impl InboundBackend for PlatformInboundBackend {
             .start()
             .map_err(|err| PlatformError::Other(err.to_string()))?;
         Ok(Box::new(PlatformShadowsocksHandle {
+            service: Arc::new(service),
+        }))
+    }
+
+    fn start_wireguard(
+        &self,
+        ctx: WireguardStartContext,
+    ) -> Result<Box<dyn InboundHandle>, PlatformError> {
+        let service = WireguardInbound::new(ctx.listen, ctx.mtu, ctx.socks_port, ctx.keys)
+            .map_err(|err: WgError| PlatformError::Other(err.to_string()))?;
+        let sink = ctx.status_sink;
+        service.set_status_sink(Arc::new(move |status: WireguardStatus| {
+            sink(InboundStatusSnapshot {
+                running: status.running,
+                listen: status.listen,
+                connections: status.connections,
+            });
+        }));
+        service
+            .start()
+            .map_err(|err| PlatformError::Other(err.to_string()))?;
+        Ok(Box::new(PlatformWireguardHandle {
             service: Arc::new(service),
         }))
     }

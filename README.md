@@ -85,6 +85,8 @@ saya apps policy only-listed                          # через Tor толь�
 saya connect --work-mode shadowsocks                  # Shadowsocks AEAD вход (127.0.0.1:8388, TCP)
 saya shadowsocks                                       # ss:// URI текущего Shadowsocks-входа (содержит пароль)
 saya shadowsocks --json --out ss-saya.json            # JSON-профиль для Clash/sing-box
+saya connect --work-mode wireguard                    # WireGuard-совместимый UDP вход (127.0.0.1:51820)
+saya wireguard --out wg-saya.conf                     # клиентский конфиг WireGuard (содержит приватный ключ)
 saya status                         # состояние, порты, резервные копии прокси и TUN
 saya disconnect                     # остановить зависшие Tor, восстановить системный прокси и маршруты TUN
 saya restore-proxy                  # восстановить системный прокси из резервной копии

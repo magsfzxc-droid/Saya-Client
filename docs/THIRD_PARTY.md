@@ -40,7 +40,7 @@ Saya Client распространяется по MIT. Ниже — компон
 | `rustls`/`webpki-roots` | TLS для загрузки Tor Bundle и проверки IP | MIT/Apache-2.0/ISC | используется |
 | `tar`, `flate2`, `sha2`, `hex` | распаковка и проверка архива Tor Bundle | MIT/Apache-2.0 | используется |
 | `smoltcp` 0.12 (`std`, `medium-ip`, `proto-ipv4`, `socket-tcp`) | userspace TCP/IP для TUN | 0BSD | используется (M3) |
-| `boringtun` (кандидат) | WireGuard | BSD-3-Clause | кандидат M5 |
+| `boringtun` 0.7 | WireGuard Noise_IKpsk2 (M5) | BSD-3-Clause | используется |
 | `shadowsocks`/`shadowsocks-crypto` (кандидат) | Shadowsocks AEAD | MIT | кандидат M5 |
 | `windows-sys` 0.61 | Win32 API (WinINET, Wintun, процессы, реестр) | MIT/Apache-2.0 | используется |
 | `libloading` | динамическая загрузка `wintun.dll` | ISC | используется |

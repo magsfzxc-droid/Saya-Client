@@ -32,6 +32,18 @@ pub struct InboundSecrets {
     pub wireguard_client_public_key: String,
 }
 
+fn generate_keypair() -> (String, String) {
+    use boringtun::x25519::{PublicKey, StaticSecret};
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    let secret = StaticSecret::from(bytes);
+    let public = PublicKey::from(&secret);
+    (
+        base64::engine::general_purpose::STANDARD.encode(secret.to_bytes()),
+        base64::engine::general_purpose::STANDARD.encode(public.to_bytes()),
+    )
+}
+
 /// Random 32-byte secret encoded as URL-safe base64 without padding.
 pub fn generate_password() -> String {
     let mut bytes = [0u8; 32];
@@ -52,6 +64,25 @@ pub fn load_or_create_secrets(path: &Path) -> Result<InboundSecrets, SsError> {
     let mut changed = false;
     if secrets.shadowsocks_password.is_empty() {
         secrets.shadowsocks_password = generate_password();
+        changed = true;
+    }
+    if secrets.wireguard_private_key.is_empty()
+        || secrets.wireguard_public_key.is_empty()
+        || secrets.wireguard_preshared_key.is_empty()
+        || secrets.wireguard_client_private_key.is_empty()
+        || secrets.wireguard_client_public_key.is_empty()
+    {
+        let (server_priv, server_pub) = generate_keypair();
+        let (client_priv, client_pub) = generate_keypair();
+        secrets.wireguard_private_key = server_priv;
+        secrets.wireguard_public_key = server_pub;
+        secrets.wireguard_client_private_key = client_priv;
+        secrets.wireguard_client_public_key = client_pub;
+        if secrets.wireguard_preshared_key.is_empty() {
+            let mut psk = [0u8; 32];
+            OsRng.fill_bytes(&mut psk);
+            secrets.wireguard_preshared_key = base64::engine::general_purpose::STANDARD.encode(psk);
+        }
         changed = true;
     }
     if changed || !path.exists() {

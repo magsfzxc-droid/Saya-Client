@@ -619,13 +619,13 @@ mod tests {
     }
 
     #[test]
-    fn mode_select_marks_only_vpn_inbounds_as_unavailable() {
+    fn mode_select_lists_all_five_available_modes() {
         let mut app = App::new(Settings::default(), DaemonState::Idle);
         app.screen = Screen::ModeSelect;
         let text = render(&app);
-        // tun and tun-split are available, so they have no unavailable suffix.
-        assert!(text.contains("tun-split"));
-        assert!(text.contains("wireguard — WireGuard-вход"));
-        assert!(!text.contains("tun — "));
+        for mode in ["proxy", "tun", "tun-split", "wireguard", "shadowsocks"] {
+            assert!(text.contains(mode), "missing {mode}");
+        }
+        assert!(!text.contains("будет добавлен"));
     }
 }

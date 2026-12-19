@@ -754,14 +754,16 @@ mod tests {
     }
 
     #[test]
-    fn mode_select_rejects_unavailable_mode() {
+    fn mode_select_allows_wireguard_and_shadowsocks() {
         let mut app = make_app();
         app.screen = Screen::ModeSelect;
         app.mode_index = 3; // Wireguard
-        assert_eq!(app.on_key(key(KeyCode::Enter)), UiAction::None);
-        assert!(app.note.contains("WireGuard"));
-        assert_eq!(app.work_mode, WorkMode::Proxy);
-        assert_eq!(app.screen, Screen::ModeSelect);
+        assert_eq!(app.on_key(key(KeyCode::Enter)), UiAction::SaveSettings);
+        assert_eq!(app.work_mode, WorkMode::Wireguard);
+        app.screen = Screen::ModeSelect;
+        app.mode_index = 4; // Shadowsocks
+        assert_eq!(app.on_key(key(KeyCode::Enter)), UiAction::SaveSettings);
+        assert_eq!(app.work_mode, WorkMode::Shadowsocks);
     }
 
     #[test]

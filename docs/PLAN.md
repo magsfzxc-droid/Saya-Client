@@ -274,7 +274,7 @@ unit-тесты (включая сквозной TCP через мок-SOCKS5 и
 
 ### M5. VPN-входы: WireGuard и Shadowsocks
 
-- [ ] WireGuard-вход (`saya-inbounds::wireguard`):
+- [~] WireGuard-вход (`saya-inbounds::wireguard`):
   - оценка и подключение криптобиблиотеки (например, `boringtun` — проверить лицензию; иначе
     `x25519-dalek` + `chacha20poly1305` + `blake2`);
   - генерация пары ключей сервера, опциональный pre-shared key, peer-таблица (один или несколько клиентов);
@@ -284,6 +284,16 @@ unit-тесты (включая сквозной TCP через мок-SOCKS5 и
   - экспорт клиентского конфига `wg-saya.conf` (Endpoint, PublicKey, AllowedIPs=0.0.0.0/0, DNS, MTU,
     PersistentKeepalive=25);
   - TUI/CLI экран/команда `wireguard`, показ конфига/ключа только по действию пользователя.
+  - Прогресс (2026-12-19): `saya-inbounds/src/wireguard.rs` — `boringtun 0.7` (BSD-3-Clause, принят как
+    криптобиблиотека WG), UDP-слушатель (loopback по умолчанию; LAN только с ключом клиента), peer-таблица
+    (до `MAX_PEERS`, один ключ клиента), handshake/keepalive, decap IPv4 → `saya_tunnel::TunnelEngine`
+    (TCP → Tor SOCKS5, DNS fake-IP, прочий UDP/ICMP/IPv6 drop), инкапсуляция ответов; ключи сервера/клиента и
+    PSK генерируются в `state/inbounds.json` (`boringtun::x25519`); экспорт `wg-saya.conf`
+    (`wireguard_client_config`: Address 10.66.66.2/32, DNS 10.66.66.1, AllowedIPs 0.0.0.0/0,
+    PersistentKeepalive=25, MTU из настроек). Daemon: `start_wireguard` на `Connected`, `InboundKind::Wireguard`;
+    CLI: `saya connect --work-mode wireguard`, `saya wireguard [--out wg-saya.conf]`. 3 теста `saya-inbounds`
+    (экспорт конфига без server private key, отказ LAN без ключа, реальный handshake с boringtun-клиентом по
+    UDP). Осталось: TUI-экран конфига WireGuard и сквозной тест TCP через handshake.
 - [~] Shadowsocks-вход (`saya-inbounds::shadowsocks`):
   - AEAD `aes-256-gcm` и `chacha20-ietf-poly1305` (при поддержке библиотеки — `2022-blake3-aes-256-gcm`);
   - TCP-слушатель (listener) по умолчанию `127.0.0.1:8388`, пароль/ключ, разбор target (IPv4/domain/IPv6), TCP CONNECT в

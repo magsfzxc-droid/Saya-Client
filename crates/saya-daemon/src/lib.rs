@@ -24,7 +24,7 @@ use saya_tor::{EventSink, TorManager};
 
 pub use inbound::{
     InboundBackend, InboundHandle, InboundStatusSink, InboundStatusSnapshot,
-    PlatformInboundBackend, ShadowsocksStartContext,
+    PlatformInboundBackend, ShadowsocksStartContext, WireguardStartContext,
 };
 pub use tunnel::{PlatformTunnel, TunnelBackend, TunnelHandle, TunnelStartContext};
 
@@ -49,17 +49,22 @@ pub enum DaemonError {
 pub const fn work_mode_supported(mode: WorkMode) -> bool {
     matches!(
         mode,
-        WorkMode::Proxy | WorkMode::Tun | WorkMode::TunSplit | WorkMode::Shadowsocks
+        WorkMode::Proxy
+            | WorkMode::Tun
+            | WorkMode::TunSplit
+            | WorkMode::Wireguard
+            | WorkMode::Shadowsocks
     )
 }
 
 /// Human-readable reason a mode is unavailable.
 pub fn work_mode_unavailable(mode: WorkMode) -> String {
     match mode {
-        WorkMode::Proxy | WorkMode::Tun | WorkMode::TunSplit | WorkMode::Shadowsocks => {
-            String::new()
-        }
-        WorkMode::Wireguard => "WireGuard-вход будет добавлен в следующих версиях.".to_owned(),
+        WorkMode::Proxy
+        | WorkMode::Tun
+        | WorkMode::TunSplit
+        | WorkMode::Wireguard
+        | WorkMode::Shadowsocks => String::new(),
     }
 }
 
@@ -396,6 +401,18 @@ impl SayaDaemon {
                     stop_tunnel(&self.shared);
                 }
             }
+            if settings.work_mode == WorkMode::Wireguard {
+                if let Err(err) = start_wireguard_if_needed(&self.shared, &settings) {
+                    emit_log(
+                        &self.shared,
+                        LogLevel::Error,
+                        format!(
+                            "Не удалось запустить WireGuard-вход: {err}. Подключение будет остановлено."
+                        ),
+                    );
+                    self.manager.disconnect();
+                }
+            }
             if settings.work_mode == WorkMode::Shadowsocks {
                 if let Err(err) = start_shadowsocks_if_needed(&self.shared, &settings) {
                     emit_log(
@@ -522,6 +539,34 @@ fn on_event(shared: &Arc<DaemonShared>, manager: &TorManager, event: DaemonEvent
                                 LogLevel::Error,
                                 format!(
                                     "Не удалось запустить TUN-туннель: {err}. Подключение будет остановлено."
+                                ),
+                            );
+                            manager.disconnect();
+                        }
+                    }
+                }
+                WorkMode::Wireguard => {
+                    restore_proxy(shared);
+                    match start_wireguard_if_needed(shared, &settings) {
+                        Ok(started) => {
+                            forward(shared, &event);
+                            if started {
+                                emit_log(
+                                    shared,
+                                    LogLevel::Ok,
+                                    format!(
+                                        "WireGuard-вход запущен на {} (клиент 10.66.66.2, DNS 10.66.66.1, MTU {}).",
+                                        settings.inbound.wireguard.listen, settings.inbound.wireguard.mtu
+                                    ),
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            emit_log(
+                                shared,
+                                LogLevel::Error,
+                                format!(
+                                    "Не удалось запустить WireGuard-вход: {err}. Подключение будет остановлено."
                                 ),
                             );
                             manager.disconnect();
@@ -712,6 +757,68 @@ fn start_shadowsocks_if_needed(
         status_sink,
     };
     let handle = shared.inbound.start_shadowsocks(ctx)?;
+    *slot = Some(handle);
+    Ok(true)
+}
+
+fn start_wireguard_if_needed(
+    shared: &Arc<DaemonShared>,
+    settings: &Settings,
+) -> Result<bool, PlatformError> {
+    if settings.work_mode != WorkMode::Wireguard {
+        return Ok(false);
+    }
+    let Some(ports) = *shared
+        .last_ports
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+    else {
+        return Ok(false);
+    };
+    let mut slot = shared
+        .inbound_handle
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if let Some(handle) = slot.as_ref() {
+        handle.set_socks_port(ports.socks);
+        return Ok(false);
+    }
+    let listen: SocketAddr = settings
+        .inbound
+        .wireguard
+        .listen
+        .parse()
+        .map_err(|_| PlatformError::Other("некорректный inbound.wireguard.listen".into()))?;
+    let secrets = saya_inbounds::load_or_create_secrets(&shared.paths.inbounds_file())
+        .map_err(|err| PlatformError::Other(format!("секреты inbound недоступны: {err}")))?;
+    let weak = Arc::downgrade(shared);
+    let status_sink: InboundStatusSink = Arc::new(move |snapshot: InboundStatusSnapshot| {
+        if let Some(shared) = weak.upgrade() {
+            forward(
+                &shared,
+                &DaemonEvent::InboundStatus {
+                    kind: saya_core::InboundKind::Wireguard,
+                    running: snapshot.running,
+                    listen: snapshot.listen,
+                    connections: snapshot.connections,
+                },
+            );
+        }
+    });
+    let keys = saya_inbounds::WireguardKeys {
+        server_private_key: secrets.wireguard_private_key,
+        server_public_key: secrets.wireguard_public_key,
+        client_public_key: secrets.wireguard_client_public_key,
+        preshared_key: Some(secrets.wireguard_preshared_key).filter(|value| !value.is_empty()),
+    };
+    let ctx = WireguardStartContext {
+        listen,
+        mtu: settings.inbound.wireguard.mtu,
+        socks_port: ports.socks,
+        keys,
+        status_sink,
+    };
+    let handle = shared.inbound.start_wireguard(ctx)?;
     *slot = Some(handle);
     Ok(true)
 }
@@ -951,16 +1058,16 @@ mod tests {
         assert!(work_mode_supported(WorkMode::Tun));
         assert!(work_mode_supported(WorkMode::TunSplit));
         assert!(work_mode_supported(WorkMode::Shadowsocks));
-        assert!(!work_mode_supported(WorkMode::Wireguard));
+        assert!(work_mode_supported(WorkMode::Wireguard));
         for mode in [
             WorkMode::Proxy,
             WorkMode::Tun,
             WorkMode::TunSplit,
+            WorkMode::Wireguard,
             WorkMode::Shadowsocks,
         ] {
             assert!(work_mode_unavailable(mode).is_empty());
         }
-        assert!(work_mode_unavailable(WorkMode::Wireguard).contains("WireGuard"));
     }
 
     #[derive(Default)]
@@ -987,6 +1094,20 @@ mod tests {
                 !ctx.password.is_empty(),
                 "LAN/SS must always have a password"
             );
+            self.0
+                .starts
+                .lock()
+                .unwrap()
+                .push((ctx.socks_port, ctx.listen.to_string()));
+            Ok(Box::new(FakeInboundHandle {
+                state: Arc::clone(&self.0),
+            }))
+        }
+        fn start_wireguard(
+            &self,
+            ctx: WireguardStartContext,
+        ) -> Result<Box<dyn InboundHandle>, PlatformError> {
+            assert!(!ctx.keys.client_public_key.is_empty());
             self.0
                 .starts
                 .lock()
@@ -1064,11 +1185,10 @@ mod tests {
     }
 
     #[test]
-    fn set_work_mode_rejects_unimplemented() {
+    fn set_work_mode_accepts_wireguard() {
         let (_dir, daemon, _proxy) = daemon_with_fake(true, Settings::default());
-        let err = daemon.set_work_mode(WorkMode::Wireguard).unwrap_err();
-        assert!(matches!(err, DaemonError::Unsupported(_)));
-        assert_eq!(daemon.settings().work_mode, WorkMode::Proxy);
+        daemon.set_work_mode(WorkMode::Wireguard).unwrap();
+        assert_eq!(daemon.settings().work_mode, WorkMode::Wireguard);
         daemon.set_work_mode(WorkMode::Proxy).unwrap();
     }
 

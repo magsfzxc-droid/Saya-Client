@@ -15,7 +15,9 @@ use saya_core::{
     Settings, SplitPolicy, TorMode, WorkMode, APP_NAME, APP_VERSION,
 };
 use saya_daemon::SayaDaemon;
-use saya_inbounds::{load_or_create_secrets, shadowsocks_profile_json, shadowsocks_uri};
+use saya_inbounds::{
+    load_or_create_secrets, shadowsocks_profile_json, shadowsocks_uri, wireguard_client_config,
+};
 use saya_net::{allocate_ports, local_port_is_open, TorPorts};
 use saya_platform::{
     get_current, has_backup, is_supported, process_alive, restore_stale_proxy, restore_system_proxy,
@@ -52,6 +54,15 @@ enum Commands {
     Apps(AppsArgs),
     /// Показать или экспортировать конфиг Shadowsocks-входа (содержит пароль!)
     Shadowsocks(ShadowsocksArgs),
+    /// Показать или экспортировать клиентский конфиг WireGuard-входа (содержит ключ!)
+    Wireguard(WireguardArgs),
+}
+
+#[derive(clap::Args, Debug)]
+struct WireguardArgs {
+    /// Записать wg-saya.conf в файл вместо вывода в консоль
+    #[arg(long)]
+    out: Option<std::path::PathBuf>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -147,8 +158,9 @@ fn parse_work_mode_cli(value: &str) -> Result<WorkMode, String> {
         "tun" => Ok(WorkMode::Tun),
         "tun-split" => Ok(WorkMode::TunSplit),
         "shadowsocks" => Ok(WorkMode::Shadowsocks),
+        "wireguard" => Ok(WorkMode::Wireguard),
         other => Err(format!(
-            "неизвестный режим работы «{other}» (допустимы proxy, tun, tun-split, shadowsocks)"
+            "неизвестный режим работы «{other}» (допустимы proxy, tun, tun-split, wireguard, shadowsocks)"
         )),
     }
 }
@@ -1056,6 +1068,48 @@ fn run_shadowsocks(paths: &AppPaths, args: ShadowsocksArgs) -> i32 {
     0
 }
 
+fn run_wireguard(paths: &AppPaths, args: WireguardArgs) -> i32 {
+    let settings = Settings::load(&paths.settings_file()).unwrap_or_default();
+    let listen: std::net::SocketAddr = match settings.inbound.wireguard.listen.parse() {
+        Ok(addr) => addr,
+        Err(_) => {
+            println!(
+                "[ошибка] Некорректный inbound.wireguard.listen: {}",
+                settings.inbound.wireguard.listen
+            );
+            return 1;
+        }
+    };
+    let secrets = match load_or_create_secrets(&paths.inbounds_file()) {
+        Ok(secrets) => secrets,
+        Err(err) => {
+            println!("[ошибка] Не удалось получить секреты inbound: {err}");
+            return 1;
+        }
+    };
+    let text = wireguard_client_config(
+        listen,
+        settings.inbound.wireguard.mtu,
+        &secrets.wireguard_client_private_key,
+        &secrets.wireguard_public_key,
+        Some(&secrets.wireguard_preshared_key),
+    );
+    if let Some(out) = args.out {
+        if let Err(err) = std::fs::write(&out, &text) {
+            println!("[ошибка] Не удалось записать {}: {err}", out.display());
+            return 1;
+        }
+        println!("[ок] Конфиг WireGuard записан: {}", out.display());
+    } else {
+        print!("{text}");
+    }
+    println!(
+        "[вним] Конфиг содержит приватный ключ клиента WireGuard — не публикуйте его и не пишите в логи."
+    );
+    println!("[инфо] Включите режим: saya connect --work-mode wireguard (через Tor работают TCP и DNS, UDP кроме DNS отбрасывается).");
+    0
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let paths = AppPaths::from_env();
@@ -1070,6 +1124,7 @@ fn main() -> ExitCode {
         Commands::RestoreProxy => run_restore_proxy(&paths),
         Commands::Apps(args) => run_apps(&paths, args),
         Commands::Shadowsocks(args) => run_shadowsocks(&paths, args),
+        Commands::Wireguard(args) => run_wireguard(&paths, args),
     };
     ExitCode::from(code as u8)
 }
@@ -1169,7 +1224,10 @@ mod tests {
             parse_work_mode_cli("shadowsocks").unwrap(),
             WorkMode::Shadowsocks
         );
-        assert!(parse_work_mode_cli("wireguard").is_err());
+        assert_eq!(
+            parse_work_mode_cli("wireguard").unwrap(),
+            WorkMode::Wireguard
+        );
         let cli = Cli::try_parse_from(["saya", "connect", "--work-mode", "tun"]).unwrap();
         match cli.command {
             Commands::Connect(args) => assert_eq!(args.work_mode, Some(WorkMode::Tun)),
