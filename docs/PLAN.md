@@ -415,9 +415,23 @@ Shadowsocks и также выходит через Tor; TCP-сайты откр
       права, stale/regular file) идут в CI на Ubuntu. Также сделано: `flock`-блокировка
       `single-instance.lock` в каталоге сокетов для `SingleInstanceGuard` на Unix (второй `sayad`/TUI получает
       «другой экземпляр Saya уже запущен»), Linux process helpers (`list_tor_processes`/`terminate_process`/
-      `kill_process_tree`). Осталось: systemd unit/user service, документация запуска.
-- [ ] Пакетирование (deb/AppImage или статическая сборка), запуск TUI в Linux-терминале.
-- [ ] Проверка всех режимов M1–M5 на Linux; обновление документации.
+      `kill_process_tree`).
+      Сделано: systemd-шаблон `packaging/systemd/saya-daemon@.service` (root-демон на UID `%i`,
+      `SAYA_SOCKET_DIR=/run/saya`, `SAYA_ALLOW_UID=%i`, `EnvironmentFile=/etc/saya-daemon/%i.env` с
+      `SAYA_HOME`/`HOME`/`XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS`), `scripts/start-sayad.sh` (разовый
+      `sudo env ...`), `scripts/install-linux.sh` (user-local в `~/.local/share/Saya/app` + symlink/ярлык, либо
+      `--systemd` в `/usr/local/lib/saya` + `/usr/local/bin` + `/etc/saya-daemon` + `systemctl enable --now`).
+      Для root-демона Unix-сокеты: при `euid=0` и `SAYA_ALLOW_UID` каталог сокетов `0711`, сокеты после bind
+      получают chown на разрешённый UID (права остаются `0600`), `SO_PEERCRED` пускает только этот UID; без
+      `SAYA_ALLOW_UID` — `0700`. Осталось: ручная проверка на Linux.
+- [~] Пакетирование (deb/AppImage или статическая сборка), запуск TUI в Linux-терминале.
+      Сделано: `scripts/build-release-linux.sh` — `dist/Saya-Client-linux-x64.tar.gz` (бинари `saya`, `saya-tui`,
+      `sayad`, `start-sayad.sh`, systemd unit, `.desktop`) и `.deb` (`saya-client_<version>_amd64.deb`) при
+      наличии `dpkg-deb`; `packaging/saya-tui.desktop` (`Terminal=true`) ставится в
+      `~/.local/share/applications` или `/usr/share/applications`. Осталось: AppImage/статическая сборка,
+      проверка на реальном Linux.
+- [ ] Проверка всех режимов M1–M5 на Linux; обновление документации (README — раздел «Linux (M7)»,
+      TESTING.md — ручная матрица Linux, SECURITY.md — root-демон и сокеты).
 
 **Критерий приёмки:** на Linux (x86_64) работают `proxy`, `tun`, `tun-split`, `wireguard`, `shadowsocks`;
 маршруты и DNS восстанавливаются после остановки и аварийного завершения.

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Saya Client
+Comment=Tor proxy and VPN client (TUI)
+Exec=saya-tui
+Terminal=true
+Categories=Network;
+Keywords=tor;proxy;vpn;

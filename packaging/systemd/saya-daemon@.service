@@ -1,0 +1,30 @@
+[Unit]
+Description=Saya Client daemon (Tor proxy/VPN) for user %i
+Documentation=https://github.com/magsfzxc-droid/Saya-Client
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Runs as root (needs CAP_NET_ADMIN for TUN/routes/DNS) and serves exactly one
+# desktop UID over a shared Unix socket directory:
+#   /run/saya                     root:root 0711
+#   /run/saya/*.sock              <uid>    0600
+# Clients connect with SAYA_SOCKET_DIR=/run/saya (for example `saya-tui --remote`).
+Environment=SAYA_SOCKET_DIR=/run/saya
+Environment=SAYA_ALLOW_UID=%i
+# Per-user environment written by scripts/install-linux.sh --systemd:
+#   SAYA_HOME=/home/<user>/.local/share/Saya
+#   HOME=/home/<user>
+#   XDG_RUNTIME_DIR=/run/user/<uid>
+#   DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/<uid>/bus
+# XDG_RUNTIME_DIR/DBUS_SESSION_BUS_ADDRESS let the root daemon configure the
+# user's GNOME system proxy through gsettings.
+EnvironmentFile=-/etc/saya-daemon/%i.env
+ExecStart=/usr/local/bin/sayad
+Restart=on-failure
+RestartSec=3
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

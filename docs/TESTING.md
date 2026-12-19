@@ -85,8 +85,27 @@ cargo test --workspace -- --ignored --test-threads=1
 
 ## 4. Ручные проверки после M7/M8
 
-- **Linux**: TUN через `/dev/net/tun`, маршруты/DNS до и после, аварийное завершение, все пять режимов,
-  systemd-сервис, запуск TUI без root (через polkit/daemon).
+### Linux (x86_64)
+
+Окружение: Ubuntu/Debian или Fedora с GNOME (для системного прокси), `iproute2`, root/`sudo` для TUN.
+
+| # | Сценарий | Ожидаемый результат |
+|---|---|---|
+| L1 | `cargo test --workspace` на Linux | Все тесты зелёные (включая Unix-сокет, `flock`, `/proc`, GSettings-парсеры) |
+| L2 | `saya connect --work-mode proxy` без root (локальный CLI/TUI) | Tor Bundle `tor-expert-bundle-linux-x86_64-16.0.4.tar.gz` скачан и сверен с закреплённым SHA-256; `tor`/`lyrebird` запускаются; SOCKS `127.0.0.1:9150` и HTTP `127.0.0.1:9080` работают; `curl -x socks5h://127.0.0.1:9150 https://check.torproject.org/api/ip` → `"IsTor": true` |
+| L3 | `saya connect --work-mode proxy` с `system_proxy: true` (GNOME, `gsettings` доступен) | `gsettings get org.gnome.system.proxy mode` → `'manual'`; браузер GNOME идёт через Tor, `.ru`/локальные адреса — напрямую; после `q`/`Ctrl+C` ключи восстановлены, `state/proxy_backup.json` удалён; `saya restore-proxy` после аварии восстанавливает |
+| L4 | Системный прокси при недоступном `gsettings`/не-GNOME | `saya doctor` показывает «gsettings недоступен», подключение `proxy` работает без системного прокси, понятная ошибка/message |
+| L5 | `sudo ./target/release/saya connect --work-mode tun` | `ip addr show saya0` → `10.66.0.1/24`, MTU 1400; `ip route` → `0.0.0.0/1` и `128.0.0.0/1 dev saya0`, `ip -6 route` → `::/1`, `8000::/1 dev saya0`; `resolvectl status saya0` (или `/etc/resolv.conf`) → DNS `10.66.0.53`; браузер и `curl` выходят через Tor; IPv6 не утекает |
+| L6 | `tun`: остановка `Ctrl+C`/`q`, затем `kill -9 sayad` | После штатной остановки маршруты/DNS восстановлены; после `kill -9` — восстановлены при следующем запуске (`sayad`, `saya disconnect`, `saya doctor`), `state/tun_backup.json` удалён; `saya0` удалён |
+| L7 | `tun-split` (политики `all-except-listed`/`only-listed`) | Правила по PID через `/proc/net/tcp` + `/proc/<pid>/fd` работают: Direct-приложение видит IP провайдера, Tor-приложение — выход Tor; в TUI строка `[правило]` |
+| L8 | `sudo scripts/start-sayad.sh` + `SAYA_SOCKET_DIR=/run/saya saya-tui --remote`, затем `saya connect --remote --work-mode tun` | Сокет `/run/saya/saya-daemon.sock` принадлежит UID пользователя (`0600`), каталог `/run/saya` — `0711 root:root`; клиент с другим UID отклоняется; root-демон видит данные пользователя (`SAYA_HOME`) и настраивает GSettings; TUI без root показывает статус/логи, TUN поднимается |
+| L9 | `scripts/install-linux.sh --systemd` | `systemctl status saya-daemon@$(id -u)` активен; `/etc/saya-daemon/<uid>.env` создан; ярлык `Saya Client` в меню запускает TUI в терминале |
+| L10 | `wireguard` и `shadowsocks` на Linux | WireGuard-клиент/Shadowsocks-клиент подключаются к локальным портам, трафик выходит через Tor; UDP-ассоциация отклоняется |
+| L11 | Режимы Tor `direct`, `obfs4`, `snowflake`, `auto`, `custom` на Linux | Все доступные режимы подключаются, `lyrebird` наследует `torrc`, `auto` перебирает режимы |
+| L12 | Аварийная очистка процессов | `saya disconnect` находит `tor`/`lyrebird` по `/proc` и завершает дерево (SIGTERM → SIGKILL), не трогая чужие процессы |
+
+### Android (M8)
+
 - **Android**: VpnService-подключение, выбор приложений (allowed/disallowed), сворачивание/перезапуск сервиса,
   отсутствие утечек при падении Tor, размер APK и разрешения.
 

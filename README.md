@@ -4,10 +4,12 @@
 на **Rust**. Сохраняет идею проекта «Воля» (своих серверов нет, только сеть Tor и открытый код), но добавляет
 локальные VPN-режимы и раздельное туннелирование по приложениям.
 
-> Статус: **рабочий прототип (M0–M4)**: ядро Tor, `proxy`, `tun`, `tun-split` (правила по приложениям, TUI/CLI)
-> реализованы на уровне кода и автотестов; дальше — WireGuard/Shadowsocks (M5), упаковка (M6). Ручная матрица
-> TUN/tun-split на Windows с правами администратора — см. [`docs/TESTING.md`](docs/TESTING.md) и примечания в
-> [`docs/PLAN.md`](docs/PLAN.md). Архитектура — в [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+> Статус: **Windows 10/11 x64 — M0–M6** (ядро Tor, `proxy`, `tun`, `tun-split`, `wireguard`, `shadowsocks`, TUI/CLI,
+> `sayad` + IPC, установщик); **Linux x86_64 — M7 в работе** (TUN `/dev/net/tun`, маршруты/DNS, GSettings-прокси,
+> Unix-сокет IPC, systemd unit, скрипты сборки/установки; см. раздел «Linux» ниже); **Android — M8** запланирован
+> ([`docs/ANDROID.md`](docs/ANDROID.md)). Ручная матрица TUN/tun-split на Windows с правами администратора — см.
+> [`docs/TESTING.md`](docs/TESTING.md) и примечания в [`docs/PLAN.md`](docs/PLAN.md). Архитектура — в
+> [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Возможности (целевые)
 
@@ -127,6 +129,52 @@ TUI оформлен в **красно-чёрной теме**: чёрный ф�
  Журнал: [правило] C:\Apps\browser.exe → direct
  c-подкл d-откл r-IP m-режим a-приложения s-настройки p-прокси q-выход
 ```
+
+## Linux (M7)
+
+Требования: Rust stable, C-компилятор (`build-essential`/`clang`), `iproute2` (команда `ip`); для TUN — доступ к
+`/dev/net/tun` и права root/`CAP_NET_ADMIN`; для системного прокси — GNOME с `gsettings` и схемой
+`org.gnome.system.proxy` (иначе прокси-порты работают, но системный прокси не настраивается).
+
+```bash
+cargo build --release -p saya-cli -p saya-tui -p sayad
+./target/release/saya connect --work-mode proxy       # Tor + локальные порты 9080/9150/9151
+./target/release/saya connect --work-mode tun         # нужен root (TUN saya0, маршруты и DNS)
+./target/release/saya doctor                          # проверяет /dev/net/tun, gsettings, порты, Tor
+./target/release/saya-tui                             # TUI в терминале (без root — режим proxy)
+
+scripts/install-linux.sh              # в ~/.local/share/Saya/app + ярлык и symlinks в ~/.local/bin
+scripts/install-linux.sh --systemd    # /usr/local + сервис saya-daemon@<uid> (root, сокет /run/saya)
+scripts/build-release-linux.sh        # dist/Saya-Client-linux-x64.tar.gz (+ .deb, если есть dpkg-deb)
+```
+
+Демон и IPC:
+
+```bash
+scripts/start-sayad.sh                # разовый запуск sayad через sudo (SAYA_ALLOW_UID + /run/saya)
+SAYA_SOCKET_DIR=/run/saya saya-tui --remote
+SAYA_SOCKET_DIR=/run/saya saya connect --remote --work-mode tun
+SAYA_SOCKET_DIR=/run/saya saya daemon-status
+sudo systemctl enable --now saya-daemon@$(id -u)   # после install-linux.sh --systemd
+```
+
+- `sayad` под root обслуживает ровно одного пользователя (`SAYA_ALLOW_UID`): каталог сокетов `/run/saya` имеет
+  права `0711`, сокеты `0600` принадлежат этому UID, клиент проверяется через `SO_PEERCRED`. Переменные
+  `SAYA_HOME`, `XDG_RUNTIME_DIR` и `DBUS_SESSION_BUS_ADDRESS` берутся из окружения/`/etc/saya-daemon/<uid>.env`,
+  чтобы root-демон видел данные пользователя и его GSettings.
+- TUN-интерфейс — `saya0`: адрес `10.66.0.1/24`, MTU 1400, DNS `10.66.0.53`; маршруты `0.0.0.0/1` и
+  `128.0.0.0/1` (IPv4 в туннель) и `::/1`, `8000::/1` (IPv6 блокируется) ставятся через `ip route ... dev saya0`.
+  DNS при доступном `systemd-resolved` настраивается через `resolvectl dns/domain saya0` (сброс — `resolvectl
+  revert`), иначе правится `/etc/resolv.conf`, а исходный файл целиком (search/options/комментарии) сохраняется
+  в `state/tun_backup.json` (`original_dns_raw`). После остановки, `Ctrl+C` или аварии маршруты/DNS
+  восстанавливаются (`saya disconnect`, `saya doctor`, следующий запуск).
+- Системный прокси (`proxy` + `system_proxy: true`): GNOME GSettings — `mode=manual`, HTTP/HTTPS на
+  `127.0.0.1:<http_port>`, SOCKS на `127.0.0.1:<socks_port>`, `ignore-hosts` дополняется локальными адресами и
+  российскими сайтами (`.ru`, `.su`, …). Исходные значения сохраняются в `state/proxy_backup.json` и
+  восстанавливаются при отключении/следующем запуске/`saya restore-proxy`. Переменные окружения глобально не
+  задаются; для терминальных программ можно вручную: `export ALL_PROXY=socks5h://127.0.0.1:9150`.
+- Данные: `$HOME/.local/share/Saya` (переопределяется `SAYA_HOME`), файлы те же, что и на Windows (`bin/tor-*`,
+  `state/*`, `cache/*`, `logs/*`).
 
 ## SmartScreen
 

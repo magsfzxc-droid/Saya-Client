@@ -252,10 +252,45 @@ mod unix {
         socket_dir().join(format!("{}.sock", endpoint_stem(name)))
     }
 
+    /// Pure part of [`allow_uid`]: only a root daemon can share its sockets
+    /// with one non-root desktop user.
+    pub fn allow_uid_for(euid: u32, raw: Option<&str>) -> Option<u32> {
+        if euid != 0 {
+            return None;
+        }
+        raw.and_then(|value| value.trim().parse::<u32>().ok())
+    }
+
+    fn allow_uid() -> Option<u32> {
+        // SAFETY: `geteuid` cannot fail and touches no memory.
+        let euid = unsafe { libc::geteuid() };
+        allow_uid_for(euid, std::env::var(ALLOW_UID_ENV).ok().as_deref())
+    }
+
+    /// Mode of the directory holding the sockets: `0700` for a per-user
+    /// daemon, `0711` for a root daemon sharing sockets with `SAYA_ALLOW_UID`
+    /// (others may traverse by exact name, but cannot list or create files).
+    pub fn socket_dir_mode(shared_with_uid: bool) -> u32 {
+        if shared_with_uid {
+            0o711
+        } else {
+            0o700
+        }
+    }
+
     fn ensure_dir(dir: &Path) -> io::Result<()> {
         fs::create_dir_all(dir)?;
-        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+        let mode = socket_dir_mode(allow_uid().is_some());
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(mode));
         Ok(())
+    }
+
+    /// Place the socket in the allowed user's name (mode stays `0600`) so the
+    /// desktop user can connect to a root daemon over `SAYA_ALLOW_UID`.
+    fn share_socket_with_allowed_uid(path: &Path) {
+        if let Some(uid) = allow_uid() {
+            let _ = std::os::unix::fs::chown(path, Some(uid), None);
+        }
     }
 
     static LISTENERS: OnceLock<Mutex<HashMap<PathBuf, Arc<UnixListener>>>> = OnceLock::new();
@@ -280,6 +315,7 @@ mod unix {
         }
         let listener = UnixListener::bind(path)?;
         let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        share_socket_with_allowed_uid(path);
         let listener = Arc::new(listener);
         map.insert(path.to_owned(), Arc::clone(&listener));
         Ok(listener)
@@ -487,6 +523,16 @@ mod tests {
             std::fs::write(&regular, b"keep me").unwrap();
             assert!(unix::accept_at(&regular).is_err());
             assert_eq!(std::fs::read(&regular).unwrap(), b"keep me");
+        }
+
+        #[test]
+        fn root_only_socket_sharing_helpers() {
+            assert_eq!(unix::allow_uid_for(1000, Some("1000")), None);
+            assert_eq!(unix::allow_uid_for(0, Some(" 1000 ")), Some(1000));
+            assert_eq!(unix::allow_uid_for(0, Some("bogus")), None);
+            assert_eq!(unix::allow_uid_for(0, None), None);
+            assert_eq!(unix::socket_dir_mode(false), 0o700);
+            assert_eq!(unix::socket_dir_mode(true), 0o711);
         }
     }
 
