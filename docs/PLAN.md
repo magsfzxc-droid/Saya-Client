@@ -325,11 +325,17 @@ Shadowsocks и также выходит через Tor; TCP-сайты откр
 
 ### M6. Усиление, упаковка, привилегии
 
-- [ ] Разделение на привилегированный `sayad` (Windows service/helper: TUN, маршруты, системный прокси,
+- [~] Разделение на привилегированный `sayad` (Windows service/helper: TUN, маршруты, системный прокси,
       реестр) и непривилегированный TUI/CLI; IPC через named pipe с ACL текущего пользователя и проверкой
       токена/сеанса; single-instance lock.
-- [ ] Хранение секретов: DPAPI для ключей/паролей в `state\`, ограниченный ACL; ротация логов; отладочный
+- [~] Хранение секретов: DPAPI для ключей/паролей в `state\`, ограниченный ACL; ротация логов; отладочный
       уровень только по явному флагу с предупреждением.
+      Сделано: `saya-platform/src/dpapi.rs` (`protect`/`unprotect`, DPAPI текущего пользователя, тесты
+      roundtrip/tamper), `state/inbounds.json` шифруется DPAPI на Windows (`SAYA-DPAPI-V1` + base64) с
+      ограничением ACL через `icacls`; `saya-platform/src/single_instance.rs` (named mutex
+      `Local\SayaClientSingleInstance`); `saya-ipc` — протокол запросов/ответов/событий с length-prefixed JSON
+      кадрами и тестами; `scripts/build-release.ps1` (portable zip), `deny.toml`. Осталось: транспорт named pipe
+      в `saya-platform` и отдельный бинарь `sayad`/интеграция single-instance в TUI, `cargo audit`/CI.
 - [ ] Устойчивость: восстановление после kill/питания для прокси и маршрутов, повторные попытки, понятные
       сообщения об ошибках, отмена всех операций.
 - [ ] Поставка: портативный zip и/или установщик, автозапуск (опционально), подпись бинарников (если доступна),
@@ -342,9 +348,12 @@ Shadowsocks и также выходит через Tor; TCP-сайты откр
 
 ### M7. Адаптация под Linux
 
-- [ ] `saya-platform` (Linux): TUN через `/dev/net/tun` (crate `tun` или прямой ioctl), маршруты/правила через
+- [~] `saya-platform` (Linux): TUN через `/dev/net/tun` (crate `tun` или прямой ioctl), маршруты/правила через
       netlink (`rtnetlink`), DNS через `resolv.conf`/`systemd-resolved` с резервной копией, системный прокси
       (GSettings/переменные окружения — по согласованию), PID-таблицы через `/proc/net/*` + `/proc/<pid>/fd`.
+  Начато: `saya-platform/src/linux.rs` — константы `/dev/net/tun`/`saya0`, чистые парсер/рендер `resolv.conf`
+  с тестом (кроссплатформенные); полная интеграция TUN/netlink/`resolv.conf`/systemd требует сборки и проверки
+  на Linux (в Windows-среде не компилируется под cfg(target_os = "linux")).
 - [ ] `saya-daemon` как systemd-сервис (или пользовательский процесс с `CAP_NET_ADMIN`/polkit), IPC через
       Unix-сокет с правами пользователя.
 - [ ] Пакетирование (deb/AppImage или статическая сборка), запуск TUI в Linux-терминале.

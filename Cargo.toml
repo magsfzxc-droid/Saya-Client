@@ -13,6 +13,7 @@ members = [
     "apps/saya-tui",
 ]
 default-members = [
+
     "crates/saya-core",
     "crates/saya-tor",
     "crates/saya-net",
