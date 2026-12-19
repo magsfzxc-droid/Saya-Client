@@ -138,16 +138,19 @@ signed DLL** распространяются по отдельной более
 
 ### M3. Полный TUN-туннель (`tun`)
 
-- [ ] `saya-platform` (Windows): загрузка Wintun, создание адаптера `Saya`, настройка IPv4/DNS, маршруты
+- [~] `saya-platform` (Windows): загрузка Wintun, создание адаптера `Saya`, настройка IPv4/DNS, маршруты
       `0.0.0.0/1` + `128.0.0.0/1` через TUN, блокировка IPv6 (маршруты в TUN + отбрасывание или отключение на
       адаптере), снимок исходного состояния `state\tun_backup.json`, guard-восстановление при любом выходе.
-      Начато: `crates/saya-platform/src/{tun,wintun}.rs` — модель `TunBackup`, трейт `RouteBackend`, guard
-      `apply_tun`/`restore_tun` с откатом, атомарный `state\tun_backup.json`, `recover_stale_tunnel`,
-      `CommandRouteBackend` (`route`/`netsh`); динамическая загрузка `wintun.dll` (`libloading`) с поиском
-      кандидатов, детерминированный GUID, `WintunAdapter` (`WintunCreateAdapter`/`WintunStartSession`/
-      `WintunReceivePacket`/`WintunSendPacket`, трейт `TunDevice`), `configure_adapter` (`netsh`), скрипт
-      `scripts/fetch-wintun.ps1` (SHA-256 `0.14.1`), `assets/wintun/README.md`; 11 unit-тестов.
-      Осталось: подключение адаптера к netstack и блокировка IPv6.
+      Реализовано: `crates/saya-platform/src/{tun,wintun}.rs` — модель `TunBackup`, трейт `RouteBackend`,
+      `apply_tun`/`restore_tun` с откатом, RAII-guard `TunGuard` (Drop + явный `restore`, бэкап сохраняется при
+      ошибке восстановления), атомарный `state\tun_backup.json`, `recover_stale_tunnel`, `CommandRouteBackend`
+      (`route`/`netsh`), IPv6 blackhole-маршруты `::/1` + `8000::/1` через адаптер (`all_tun_routes`,
+      `netsh interface ipv6 add/delete route`); динамическая загрузка `wintun.dll` (`libloading`) с поиском
+      кандидатов (`SAYA_WINTUN_DLL`, exe/cwd, `assets/wintun/amd64/`, `%SAYA_HOME%\bin`, System32),
+      `locate_wintun_dll`/`locate_wintun_runtime`/`open_wintun_adapter`, детерминированный GUID, `WintunAdapter`
+      (`WintunCreateAdapter`/`WintunStartSession`/`WintunReceivePacket`/`WintunSendPacket`, трейт `TunDevice`),
+      `configure_adapter` (`netsh`), скрипт `scripts/fetch-wintun.ps1` (SHA-256 `0.14.1`), `assets/wintun/README.md`;
+      27 unit-тестов. Осталось: подключение адаптера к netstack и запуск из daemon (следующие пункты M3).
 - [ ] `saya-tunnel`: userspace TCP/IP-стек (`smoltcp`), виртуальный интерфейс, MTU и MSS-clamp, flow table,
       таймауты, backpressure, ограничение соединений.
       Начато: `crates/saya-tunnel/src/{fakeip,dns,flow,packet,relay,udp}.rs` — fake-IP пул `198.18.0.0/15` с

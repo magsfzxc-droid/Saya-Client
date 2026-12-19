@@ -20,13 +20,14 @@ assets/wintun/amd64/wintun.dll          # x86_64
 assets/wintun/LICENSE-WINTUN.txt        # лицензия prebuilt-DLL из архива
 ```
 
-Поиск DLL во время работы (`saya_platform::wintun::wintun_dll_candidates`):
+Поиск DLL во время работы (`saya_platform::wintun::locate_wintun_runtime`):
 
-1. переменная окружения `SAYA_WINTUN_DLL`;
-2. `<каталог exe>\wintun.dll`, `<каталог exe>\assets\wintun\wintun.dll`,
-   `<каталог exe>\wintun\wintun.dll`;
-3. `%SAYA_HOME%\bin\wintun.dll`;
-4. `%SystemRoot%\System32\wintun.dll`.
+1. переменная окружения `SAYA_WINTUN_DLL` (если файл существует);
+2. `<каталог exe>\wintun.dll`, `<каталог exe>\assets\wintun\amd64\wintun.dll`,
+   `<каталог exe>\assets\wintun\wintun.dll`, `<каталог exe>\wintun\wintun.dll`;
+3. `<текущий каталог>\assets\wintun\amd64\wintun.dll` (запуск из корня репозитория);
+4. `%SAYA_HOME%\bin\wintun.dll`;
+5. `%SystemRoot%\System32\wintun.dll`.
 
 DLL загружается только динамически через `LoadLibrary`/`GetProcAddress`
 (crate `libloading`) — статическая линковка не используется. Условия

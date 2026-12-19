@@ -37,6 +37,12 @@ pub fn wintun_dll_candidates(
     let mut candidates = Vec::new();
     if let Some(dir) = exe_dir {
         candidates.push(dir.join("wintun.dll"));
+        candidates.push(
+            dir.join("assets")
+                .join("wintun")
+                .join("amd64")
+                .join("wintun.dll"),
+        );
         candidates.push(dir.join("assets").join("wintun").join("wintun.dll"));
         candidates.push(dir.join("wintun").join("wintun.dll"));
     }
@@ -52,6 +58,56 @@ pub fn wintun_dll_candidates(
 /// First existing candidate path.
 pub fn find_wintun_dll(candidates: &[PathBuf]) -> Option<PathBuf> {
     candidates.iter().find(|path| path.is_file()).cloned()
+}
+
+/// Resolve `wintun.dll` from an explicit override (`SAYA_WINTUN_DLL`) or the
+/// standard candidate locations.
+pub fn locate_wintun_dll(
+    env_override: Option<&Path>,
+    exe_dir: Option<&Path>,
+    saya_bin: Option<&Path>,
+    system32: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(path) = env_override.filter(|path| path.is_file()) {
+        return Some(path.to_path_buf());
+    }
+    find_wintun_dll(&wintun_dll_candidates(exe_dir, saya_bin, system32))
+}
+
+/// Runtime variant of [`locate_wintun_dll`] reading `SAYA_WINTUN_DLL` and
+/// well-known directories from the environment.
+pub fn locate_wintun_runtime(saya_bin: Option<&Path>) -> Option<PathBuf> {
+    let env_override = std::env::var_os(ENV_WINTUN_DLL).map(PathBuf::from);
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf));
+    let cwd = std::env::current_dir().ok();
+    let system_root = std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("WINDIR"))
+        .map(PathBuf::from);
+    let system32 = system_root.as_ref().map(|root| root.join("System32"));
+
+    if let Some(path) = locate_wintun_dll(
+        env_override.as_deref(),
+        exe_dir.as_deref(),
+        saya_bin,
+        system32.as_deref(),
+    ) {
+        return Some(path);
+    }
+    // When running from the workspace root (`cargo run`), the fetched DLL sits
+    // under `assets/wintun/amd64/`.
+    let relative = Path::new("assets")
+        .join("wintun")
+        .join("amd64")
+        .join("wintun.dll");
+    for base in [cwd.as_deref(), exe_dir.as_deref()].into_iter().flatten() {
+        let candidate = base.join(&relative);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 /// Deterministic 16-byte identifier for an adapter name (FNV-1a based).
@@ -344,10 +400,24 @@ mod imp {
             std::io::Error::last_os_error()
         ))
     }
+
+    /// Locate `wintun.dll` at runtime and open the Saya adapter with a session.
+    pub fn open_wintun_adapter(
+        name: &str,
+        saya_bin: Option<&Path>,
+    ) -> Result<super::WintunAdapter, PlatformError> {
+        let dll = super::locate_wintun_runtime(saya_bin).ok_or_else(|| {
+            PlatformError::Other(
+                "wintun.dll не найден: выполните scripts/fetch-wintun.ps1 или задайте SAYA_WINTUN_DLL"
+                    .into(),
+            )
+        })?;
+        super::WintunAdapter::open(name, &dll)
+    }
 }
 
 #[cfg(windows)]
-pub use imp::{WintunAdapter, WintunApi};
+pub use imp::{open_wintun_adapter, WintunAdapter, WintunApi};
 
 #[cfg(test)]
 mod tests {
@@ -363,6 +433,9 @@ mod tests {
         assert_eq!(candidates[0], exe.join("wintun.dll"));
         assert!(candidates
             .iter()
+            .any(|p| p.ends_with("assets/wintun/amd64/wintun.dll")));
+        assert!(candidates
+            .iter()
             .any(|p| p.ends_with("assets\\wintun\\wintun.dll")
                 || p.ends_with("assets/wintun/wintun.dll")));
         assert_eq!(candidates.last().unwrap(), &sys.join("wintun.dll"));
@@ -374,6 +447,25 @@ mod tests {
             find_wintun_dll(&candidates).unwrap(),
             bin.join("wintun.dll")
         );
+    }
+
+    #[test]
+    fn locate_wintun_prefers_existing_env_override() {
+        let dir = tempfile::tempdir().unwrap();
+        let override_path = dir.path().join("custom-wintun.dll");
+        std::fs::write(&override_path, b"dll").unwrap();
+        let exe = dir.path().join("exe");
+        std::fs::create_dir_all(&exe).unwrap();
+        std::fs::write(exe.join("wintun.dll"), b"exe").unwrap();
+
+        let found = locate_wintun_dll(Some(&override_path), Some(&exe), None, None).unwrap();
+        assert_eq!(found, override_path);
+        // A missing override falls through to the exe directory candidate.
+        let missing = dir.path().join("missing.dll");
+        let found = locate_wintun_dll(Some(&missing), Some(&exe), None, None).unwrap();
+        assert_eq!(found, exe.join("wintun.dll"));
+        // Without any DLL present the lookup returns None.
+        assert!(locate_wintun_dll(None, Some(&dir.path().join("empty")), None, None).is_none());
     }
 
     #[test]

@@ -19,13 +19,13 @@ pub use process::{
 };
 pub use time::local_timestamp;
 pub use tun::{
-    apply_tun, clear_backup, default_tun_routes, ipv6_block_routes, load_backup,
+    all_tun_routes, apply_tun, clear_backup, default_tun_routes, ipv6_block_routes, load_backup,
     recover_stale_tunnel, restore_tun, save_backup, CommandRouteBackend, RouteBackend, RouteEntry,
-    TunBackup, TUN_ADAPTER_NAME, TUN_DNS_ADDRESS, TUN_IPV4_ADDRESS, TUN_IPV4_PREFIX,
+    TunBackup, TunGuard, TUN_ADAPTER_NAME, TUN_DNS_ADDRESS, TUN_IPV4_ADDRESS, TUN_IPV4_PREFIX,
 };
 pub use wintun::{
-    adapter_guid, configure_adapter, find_wintun_dll, prefix_to_mask, wintun_dll_candidates,
-    TunDevice, ENV_WINTUN_DLL, SESSION_CAPACITY,
+    adapter_guid, configure_adapter, find_wintun_dll, locate_wintun_dll, locate_wintun_runtime,
+    prefix_to_mask, wintun_dll_candidates, TunDevice, ENV_WINTUN_DLL, SESSION_CAPACITY,
 };
 
 pub use wininet::{
@@ -34,4 +34,4 @@ pub use wininet::{
     ProxySettings, RegistryBackend, RegistryValue, RegistryValueSnapshot, WindowsRegistry,
 };
 #[cfg(windows)]
-pub use wintun::{WintunAdapter, WintunApi};
+pub use wintun::{open_wintun_adapter, WintunAdapter, WintunApi};

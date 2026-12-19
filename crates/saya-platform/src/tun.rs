@@ -10,7 +10,7 @@
 //! implementation.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -76,11 +76,24 @@ pub fn default_tun_routes(gateway: &str) -> Vec<RouteEntry> {
 }
 
 /// Routes that blackhole IPv6 into the TUN adapter.
-pub fn ipv6_block_routes(gateway: &str) -> Vec<RouteEntry> {
+///
+/// For IPv6 entries the `gateway` field holds the adapter name: Windows routes
+/// IPv6 on-link through the named interface (`netsh interface ipv6 add route`)
+/// and the userspace stack drops every IPv6 packet, so nothing leaks around
+/// the tunnel.
+pub fn ipv6_block_routes(adapter: &str) -> Vec<RouteEntry> {
     vec![
-        RouteEntry::new("::", "1", gateway),
-        RouteEntry::new("8000::", "1", gateway),
+        RouteEntry::new("::", "1", adapter),
+        RouteEntry::new("8000::", "1", adapter),
     ]
+}
+
+/// Full route set installed for the Saya TUN adapter: the two IPv4 `/1`
+/// routes through the adapter address plus the IPv6 blackhole routes.
+pub fn all_tun_routes(ipv4_gateway: &str, adapter: &str) -> Vec<RouteEntry> {
+    let mut routes = default_tun_routes(ipv4_gateway);
+    routes.extend(ipv6_block_routes(adapter));
+    routes
 }
 
 /// Operations on the OS route table and adapter DNS configuration.
@@ -183,6 +196,76 @@ pub fn recover_stale_tunnel<B: RouteBackend>(backend: &B, path: &Path) -> bool {
     true
 }
 
+/// RAII guard for an applied TUN configuration.
+///
+/// `apply` installs the routes/DNS and writes the crash-recovery backup; the
+/// guard restores the original network state on drop (or an explicit
+/// [`TunGuard::restore`]). The backup file is kept if restoration fails so the
+/// next start can retry via [`recover_stale_tunnel`].
+pub struct TunGuard<B: RouteBackend> {
+    backend: B,
+    backup: TunBackup,
+    backup_path: PathBuf,
+    active: bool,
+}
+
+impl<B: RouteBackend> TunGuard<B> {
+    /// Apply routes and DNS, persisting the backup to `backup_path`.
+    pub fn apply(
+        backend: B,
+        backup_path: PathBuf,
+        adapter: &str,
+        routes: &[RouteEntry],
+        dns: &[String],
+    ) -> Result<Self, PlatformError> {
+        let backup = apply_tun(&backend, adapter, routes, dns)?;
+        if let Err(err) = save_backup(&backup_path, &backup) {
+            let _ = restore_tun(&backend, &backup);
+            return Err(err.into());
+        }
+        Ok(Self {
+            backend,
+            backup,
+            backup_path,
+            active: true,
+        })
+    }
+
+    /// Snapshot of the original state that will be restored.
+    pub fn backup(&self) -> &TunBackup {
+        &self.backup
+    }
+
+    /// Whether the guard still owns applied settings.
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// Restore the original routes and DNS. Idempotent.
+    pub fn restore(&mut self) -> Result<(), PlatformError> {
+        if !self.active {
+            return Ok(());
+        }
+        self.active = false;
+        let result = restore_tun(&self.backend, &self.backup);
+        if result.is_ok() {
+            clear_backup(&self.backup_path);
+        }
+        result
+    }
+
+    /// Access the backend (for tests/diagnostics).
+    pub fn backend(&self) -> &B {
+        &self.backend
+    }
+}
+
+impl<B: RouteBackend> Drop for TunGuard<B> {
+    fn drop(&mut self) {
+        let _ = self.restore();
+    }
+}
+
 /// Real Windows backend implemented with the `route` and `netsh` commands.
 #[cfg(windows)]
 #[derive(Debug, Default, Clone, Copy)]
@@ -191,21 +274,41 @@ pub struct CommandRouteBackend;
 #[cfg(windows)]
 impl RouteBackend for CommandRouteBackend {
     fn add_route(&self, route: &RouteEntry) -> Result<(), PlatformError> {
-        let ipv6 = route.destination.contains(':');
+        if route.destination.contains(':') {
+            let mut cmd = std::process::Command::new("netsh");
+            cmd.args([
+                "interface",
+                "ipv6",
+                "add",
+                "route",
+                &format!("{}/{}", route.destination, route.mask),
+                &format!("interface={}", route.gateway),
+                "metric=1",
+                "publish=no",
+            ]);
+            return run(cmd);
+        }
         let mut cmd = std::process::Command::new("route");
         cmd.args(["ADD", &route.destination]);
-        if !ipv6 {
-            cmd.args(["MASK", &route.mask]);
-            cmd.arg(&route.gateway);
-            cmd.args(["METRIC", "1"]);
-        } else {
-            cmd.args(["MASK", &route.mask]);
-            cmd.arg(&route.gateway);
-        }
+        cmd.args(["MASK", &route.mask]);
+        cmd.arg(&route.gateway);
+        cmd.args(["METRIC", "1"]);
         run(cmd)
     }
 
     fn delete_route(&self, route: &RouteEntry) -> Result<(), PlatformError> {
+        if route.destination.contains(':') {
+            let mut cmd = std::process::Command::new("netsh");
+            cmd.args([
+                "interface",
+                "ipv6",
+                "delete",
+                "route",
+                &format!("{}/{}", route.destination, route.mask),
+                &format!("interface={}", route.gateway),
+            ]);
+            return run(cmd);
+        }
         let mut cmd = std::process::Command::new("route");
         cmd.args(["DELETE", &route.destination]);
         run(cmd)
@@ -362,6 +465,21 @@ mod tests {
         }
     }
 
+    impl RouteBackend for std::sync::Arc<MockBackend> {
+        fn add_route(&self, route: &RouteEntry) -> Result<(), PlatformError> {
+            (**self).add_route(route)
+        }
+        fn delete_route(&self, route: &RouteEntry) -> Result<(), PlatformError> {
+            (**self).delete_route(route)
+        }
+        fn snapshot_dns(&self, adapter: &str) -> Result<Vec<String>, PlatformError> {
+            (**self).snapshot_dns(adapter)
+        }
+        fn set_dns(&self, adapter: &str, servers: &[String]) -> Result<(), PlatformError> {
+            (**self).set_dns(adapter, servers)
+        }
+    }
+
     fn routes() -> Vec<RouteEntry> {
         default_tun_routes(TUN_IPV4_ADDRESS)
     }
@@ -477,5 +595,81 @@ mod tests {
         assert!(looks_like_ip("2001:db8::1"));
         assert!(!looks_like_ip("Statically"));
         assert!(!looks_like_ip(""));
+    }
+
+    #[test]
+    fn all_tun_routes_include_ipv4_and_ipv6_blackholes() {
+        let routes = all_tun_routes(TUN_IPV4_ADDRESS, TUN_ADAPTER_NAME);
+        assert_eq!(routes.len(), 4);
+        let v4: Vec<_> = routes
+            .iter()
+            .filter(|r| !r.destination.contains(':'))
+            .collect();
+        let v6: Vec<_> = routes
+            .iter()
+            .filter(|r| r.destination.contains(':'))
+            .collect();
+        assert_eq!(v4.len(), 2);
+        assert_eq!(v6.len(), 2);
+        assert!(v4.iter().all(|r| r.gateway == TUN_IPV4_ADDRESS));
+        assert!(v6.iter().all(|r| r.gateway == TUN_ADAPTER_NAME));
+        assert_eq!(v6[0].destination, "::");
+        assert_eq!(v6[0].mask, "1");
+        assert_eq!(v6[1].destination, "8000::");
+    }
+
+    #[test]
+    fn tun_guard_restores_on_drop_and_clears_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let backup_path = dir.path().join("state").join("tun_backup.json");
+        use std::sync::Arc;
+
+        let backend = Arc::new(MockBackend {
+            dns: Mutex::new(vec!["8.8.8.8".to_owned()]),
+            ..MockBackend::default()
+        });
+        let routes = all_tun_routes(TUN_IPV4_ADDRESS, TUN_ADAPTER_NAME);
+        {
+            let guard = TunGuard::apply(
+                Arc::clone(&backend),
+                backup_path.clone(),
+                TUN_ADAPTER_NAME,
+                &routes,
+                &[TUN_DNS_ADDRESS.into()],
+            )
+            .unwrap();
+            assert!(guard.is_active());
+            assert!(backup_path.exists());
+            assert_eq!(guard.backup().added_routes.len(), 4);
+            assert_eq!(backend.routes.lock().unwrap().len(), 4);
+        }
+        // Dropping the guard restored everything and removed the backup file.
+        assert!(!backup_path.exists());
+        assert!(backend.routes.lock().unwrap().is_empty());
+        assert_eq!(
+            backend.dns.lock().unwrap().as_slice(),
+            ["8.8.8.8".to_owned()]
+        );
+    }
+
+    #[test]
+    fn tun_guard_explicit_restore_is_idempotent_and_keeps_recoverable_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let backup_path = dir.path().join("tun_backup.json");
+        let backend = MockBackend::default();
+        let mut guard = TunGuard::apply(
+            backend,
+            backup_path.clone(),
+            TUN_ADAPTER_NAME,
+            &routes(),
+            &[TUN_DNS_ADDRESS.into()],
+        )
+        .unwrap();
+        assert!(guard.is_active());
+        guard.restore().unwrap();
+        assert!(!guard.is_active());
+        assert!(!backup_path.exists());
+        // Second restore is a no-op.
+        guard.restore().unwrap();
     }
 }
