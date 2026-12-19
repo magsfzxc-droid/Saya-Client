@@ -1277,6 +1277,7 @@ dependencies = [
  "saya-core",
  "saya-daemon",
  "saya-net",
+ "saya-platform",
 ]
 
 [[package]]

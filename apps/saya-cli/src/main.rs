@@ -382,6 +382,13 @@ fn run_connect(paths: &AppPaths, mut settings: Settings, args: &ConnectArgs) -> 
         settings.work_mode = work_mode;
         settings.sanitize();
     }
+    let _instance = match saya_platform::SingleInstanceGuard::acquire() {
+        Ok(guard) => guard,
+        Err(err) => {
+            println!("[ошибка] {err}");
+            return 1;
+        }
+    };
     let mode = settings.tor_mode;
     if mode == TorMode::Custom {
         if let Err(message) = check_custom_mode(&settings.custom_bridges) {

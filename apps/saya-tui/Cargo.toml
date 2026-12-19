@@ -18,3 +18,4 @@ ratatui = "0.29"
 saya-core = { path = "../../crates/saya-core" }
 saya-daemon = { path = "../../crates/saya-daemon" }
 saya-net = { path = "../../crates/saya-net" }
+saya-platform = { path = "../../crates/saya-platform" }

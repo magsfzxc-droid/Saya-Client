@@ -33,6 +33,13 @@ impl Drop for TerminalGuard {
 }
 
 fn main() -> io::Result<()> {
+    let _instance = match saya_platform::SingleInstanceGuard::acquire() {
+        Ok(guard) => guard,
+        Err(err) => {
+            eprintln!("Saya Client: {err}");
+            return Ok(());
+        }
+    };
     let paths = AppPaths::from_env();
     paths.ensure().ok();
     let settings = Settings::load(&paths.settings_file()).unwrap_or_default();
