@@ -205,9 +205,16 @@ unit-тесты (включая сквозной TCP через мок-SOCKS5 и
 
 ### M4. Раздельное туннелирование по приложениям (`tun-split`)
 
-- [ ] `saya-platform` (Windows): определение PID по потоку — `GetExtendedTcpTable`/`GetExtendedUdpTable` для
+- [x] `saya-platform` (Windows): определение PID по потоку — `GetExtendedTcpTable`/`GetExtendedUdpTable` для
       локального адреса:порта; кэш `flow → pid`; сопоставление процесса по полному пути exe (приоритет) и по
       имени (с предупреждением).
+      Реализовано: `crates/saya-platform/src/flow_pid.rs` — `find_tcp_owner_pid` (точный 4-tuple, активные
+      состояния приоритетнее TIME_WAIT/CLOSED, fallback на локальный адрес:порт и `0.0.0.0`),
+      `find_udp_owner_pid`, `process_image_path` (`QueryFullProcessImageNameW`), `lookup_tcp_owner`/
+      `lookup_udp_owner` → `FlowOwner { pid, path, name }`, чистые парсеры `parse_tcp_table`/`parse_udp_table`/
+      `select_tcp_pid`/`select_udp_pid`, `decode_port`/`decode_addr`; 6 unit-тестов, включая реальный поиск
+      собственного процесса по TCP/UDP-сокетам на Windows. Кэш `flow → pid` хранится в `Conn` до закрытия
+      потока (в runtime).
 - [ ] Модель правил: `AppRule { path_or_name, action: Tor | Direct }`; две политики:
   - `all-except-listed` — все приложения через Tor, перечисленные (с `Direct`) идут напрямую;
   - `only-listed` — через Tor идут только перечисленные (с `Tor`/по умолчанию), остальные напрямую.

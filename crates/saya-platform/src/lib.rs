@@ -6,6 +6,7 @@
 #![allow(unsafe_code)]
 
 pub mod error;
+pub mod flow_pid;
 pub mod process;
 pub mod time;
 pub mod tun;
@@ -13,6 +14,11 @@ pub mod wininet;
 pub mod wintun;
 
 pub use error::PlatformError;
+pub use flow_pid::{
+    decode_addr, decode_port, find_tcp_owner_pid, find_udp_owner_pid, lookup_tcp_owner,
+    lookup_udp_owner, parse_tcp_table, parse_udp_table, process_image_path, select_tcp_pid,
+    select_udp_pid, FlowOwner, TcpOwnerRow, UdpOwnerRow,
+};
 pub use process::{
     configure_hidden, kill_process_tree, list_tor_processes, process_alive, short_path,
     terminate_process, TorProcess,
