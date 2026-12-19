@@ -354,6 +354,34 @@ mod linux_impl {
         }
     }
 
+    /// Configure a Linux TUN interface: assign the IPv4 address, set the MTU
+    /// and bring the link up.
+    pub fn configure_link(
+        name: &str,
+        address: &str,
+        mask: &str,
+        mtu: u32,
+    ) -> Result<(), PlatformError> {
+        let prefix = crate::linux::mask_to_prefix(mask)
+            .ok_or_else(|| PlatformError::Other(format!("invalid IPv4 mask {mask}")))?;
+        run(&[
+            "addr".into(),
+            "replace".into(),
+            format!("{address}/{prefix}"),
+            "dev".into(),
+            name.into(),
+        ])?;
+        run(&[
+            "link".into(),
+            "set".into(),
+            "dev".into(),
+            name.into(),
+            "mtu".into(),
+            mtu.to_string(),
+            "up".into(),
+        ])
+    }
+
     impl RouteBackend for LinuxRouteBackend {
         fn add_route(&self, route: &RouteEntry) -> Result<(), PlatformError> {
             if route.destination.contains(':') {
@@ -371,11 +399,13 @@ mod linux_impl {
                 let prefix = crate::linux::mask_to_prefix(&route.mask).ok_or_else(|| {
                     PlatformError::Other(format!("invalid IPv4 mask {}", route.mask))
                 })?;
+                // `gateway` carries the interface name on Linux; TUN routes are
+                // installed on-link (`dev`), never via a next-hop gateway.
                 run(&[
                     "route".into(),
                     "add".into(),
                     format!("{}/{}", route.destination, prefix),
-                    "via".into(),
+                    "dev".into(),
                     route.gateway.clone(),
                     "metric".into(),
                     "1".into(),
@@ -401,7 +431,7 @@ mod linux_impl {
                     "route".into(),
                     "del".into(),
                     format!("{}/{}", route.destination, prefix),
-                    "via".into(),
+                    "dev".into(),
                     route.gateway.clone(),
                 ])
             }
@@ -423,7 +453,7 @@ mod linux_impl {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux_impl::{LinuxRouteBackend, LinuxTun};
+pub use linux_impl::{configure_link, LinuxRouteBackend, LinuxTun};
 
 #[cfg(test)]
 mod tests {

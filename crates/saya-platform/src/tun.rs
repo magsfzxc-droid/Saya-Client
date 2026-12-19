@@ -98,6 +98,19 @@ pub fn all_tun_routes(ipv4_gateway: &str, adapter: &str) -> Vec<RouteEntry> {
     routes
 }
 
+/// Linux route set for a TUN interface created via `/dev/net/tun`.
+///
+/// Linux TUN routes are on-link: every route carries the interface name in
+/// `gateway` (rendered as `ip route add ... dev <iface>`), not a next-hop
+/// address. The two IPv4 `/1` routes send all IPv4 traffic into the tunnel and
+/// the two IPv6 `/1` routes blackhole IPv6 (the userspace stack drops it), so
+/// nothing leaks around the tunnel.
+pub fn linux_tun_routes(iface: &str) -> Vec<RouteEntry> {
+    let mut routes = default_tun_routes(iface);
+    routes.extend(ipv6_block_routes(iface));
+    routes
+}
+
 /// Operations on the OS route table and adapter DNS configuration.
 pub trait RouteBackend {
     /// Add a route.
@@ -639,6 +652,21 @@ mod tests {
         assert_eq!(v6[0].destination, "::");
         assert_eq!(v6[0].mask, "1");
         assert_eq!(v6[1].destination, "8000::");
+    }
+
+    #[test]
+    fn linux_tun_routes_use_the_interface_name_as_gateway() {
+        let routes = linux_tun_routes("saya0");
+        assert_eq!(routes.len(), 4);
+        assert!(routes.iter().all(|r| r.gateway == "saya0"));
+        assert_eq!(routes[0].destination, "0.0.0.0");
+        assert_eq!(routes[0].mask, "128.0.0.0");
+        assert_eq!(routes[1].destination, "128.0.0.0");
+        assert_eq!(routes[1].mask, "128.0.0.0");
+        assert_eq!(routes[2].destination, "::");
+        assert_eq!(routes[2].mask, "1");
+        assert_eq!(routes[3].destination, "8000::");
+        assert_eq!(routes[3].mask, "1");
     }
 
     #[test]

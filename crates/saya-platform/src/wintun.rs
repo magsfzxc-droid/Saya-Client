@@ -177,11 +177,15 @@ pub fn configure_adapter(
         ])?;
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::configure_link(name, address, mask, mtu)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (name, address, mask, mtu);
         Err(PlatformError::Unsupported(
-            "TUN adapter configuration requires Windows".into(),
+            "TUN adapter configuration is not supported on this platform".into(),
         ))
     }
 }

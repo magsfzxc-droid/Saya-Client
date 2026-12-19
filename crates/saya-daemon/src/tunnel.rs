@@ -141,11 +141,12 @@ impl TunnelBackend for PlatformTunnel {
         use std::thread;
 
         use saya_platform::{
-            all_tun_routes, CommandRouteBackend, LinuxTun, TunGuard, TUN_ADAPTER_NAME,
-            TUN_DNS_ADDRESS, TUN_IPV4_ADDRESS,
+            configure_adapter, linux_tun_routes, prefix_to_mask, CommandRouteBackend, LinuxTun,
+            TunGuard, TUN_DNS_ADDRESS, TUN_IPV4_ADDRESS, TUN_IPV4_PREFIX,
         };
-        use saya_tunnel::{run_tunnel_with_options, TunnelConfig};
+        use saya_tunnel::{run_tunnel_with_options, TunnelConfig, TUN_MTU};
 
+        let iface = saya_platform::linux::LINUX_TUN_NAME;
         let TunnelStartContext {
             socks_port: requested_port,
             backup_path,
@@ -153,16 +154,14 @@ impl TunnelBackend for PlatformTunnel {
             rule_sink,
             ..
         } = ctx;
-        let device = LinuxTun::open("saya0")?;
-        let routes = all_tun_routes(TUN_IPV4_ADDRESS, TUN_ADAPTER_NAME);
+        let device = LinuxTun::open(iface)?;
+        let mask = prefix_to_mask(TUN_IPV4_PREFIX)
+            .ok_or_else(|| PlatformError::Other("invalid TUN IPv4 prefix".to_owned()))?;
+        configure_adapter(iface, TUN_IPV4_ADDRESS, &mask, TUN_MTU as u32)?;
+
+        let routes = linux_tun_routes(iface);
         let dns = [TUN_DNS_ADDRESS.to_owned()];
-        let guard = TunGuard::apply(
-            CommandRouteBackend,
-            backup_path,
-            TUN_ADAPTER_NAME,
-            &routes,
-            &dns,
-        )?;
+        let guard = TunGuard::apply(CommandRouteBackend, backup_path, iface, &routes, &dns)?;
         let shutdown = Arc::new(AtomicBool::new(false));
         let socks_port = Arc::new(AtomicU16::new(requested_port));
         let config = TunnelConfig {

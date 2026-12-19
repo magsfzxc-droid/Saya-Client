@@ -378,9 +378,15 @@ Shadowsocks и также выходит через Tor; TCP-сайты откр
       `mask_to_prefix` и `/proc/net/tcp|udp` с выбором inode потока; `flow_pid.rs` — Linux-поиск PID по inode
       через `/proc/<pid>/fd`; daemon подключает `PlatformTunnel` на Linux (`LinuxTun` + guard + `run_tunnel_with_options`).
       Весь workspace проходит `cargo clippy --all-targets` и под цель `x86_64-unknown-linux-gnu` (кросс-проверка).
-      Осталось: поднять адрес/MTU интерфейса (`ip addr add`/`ip link set up`), маршруты `dev saya0` (сейчас
-      `via <gw>`, для TUN нужно `dev`), корректная работа с `systemd-resolved`/`resolv.conf`-симлинком (сейчас
-      прямая запись), netlink/`rtnetlink` вместо CLI `ip`, системный прокси (GSettings/env), ручная проверка на Linux.
+      Также сделано: `configure_link` (`ip addr replace`/`ip link set dev ... mtu ... up`) и ветка
+      `configure_adapter` на Linux; `LinuxRouteBackend` ставит маршруты on-link через `dev <iface>` (IPv4 и IPv6),
+      `linux_tun_routes("saya0")` добавляет 4 маршрута (`0.0.0.0/1`, `128.0.0.0/1`, `::/1`, `8000::/1`) с именем
+      интерфейса в `gateway`; daemon `PlatformTunnel` на Linux открывает `LinuxTun::open(LINUX_TUN_NAME)`,
+      настраивает адрес/MTU (`TUN_IPV4_ADDRESS/24`, `TUN_MTU`) до `TunGuard::apply` с адаптером `saya0`.
+      Процессы: `/proc`-обнаружение `tor`/`lyrebird` (`list_tor_processes`), `terminate_process` (SIGTERM) и
+      `kill_process_tree` (SIGKILL, потомки через `/proc/<pid>/stat` раньше родителя).
+      Осталось: корректная работа с `systemd-resolved`/`resolv.conf`-симлинком (сейчас прямая запись),
+      netlink/`rtnetlink` вместо CLI `ip`, системный прокси (GSettings/env), ручная проверка на Linux.
 - [ ] `saya-daemon` как systemd-сервис (или пользовательский процесс с `CAP_NET_ADMIN`/polkit), IPC через
       Unix-сокет с правами пользователя.
       Начато: транспорт `saya-platform/src/pipe.rs` (`IpcConnection`) — на Unix это Unix-domain сокет в
@@ -390,8 +396,8 @@ Shadowsocks и также выходит через Tor; TCP-сайты откр
       `saya-daemon.sock`/`saya-daemon-events.sock` на Unix); 3 unit-теста Unix-транспорта (roundtrip+credential,
       права, stale/regular file) идут в CI на Ubuntu. Также сделано: `flock`-блокировка
       `single-instance.lock` в каталоге сокетов для `SingleInstanceGuard` на Unix (второй `sayad`/TUI получает
-      «другой экземпляр Saya уже запущен»). Осталось: systemd unit/user service, Linux-реализация process helpers
-      (`list_tor_processes`/`terminate_process`/`kill_process_tree`), документация запуска.
+      «другой экземпляр Saya уже запущен»), Linux process helpers (`list_tor_processes`/`terminate_process`/
+      `kill_process_tree`). Осталось: systemd unit/user service, документация запуска.
 - [ ] Пакетирование (deb/AppImage или статическая сборка), запуск TUI в Linux-терминале.
 - [ ] Проверка всех режимов M1–M5 на Linux; обновление документации.
 
