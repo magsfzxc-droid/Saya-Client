@@ -328,6 +328,10 @@ Shadowsocks и также выходит через Tor; TCP-сайты откр
 - [~] Разделение на привилегированный `sayad` (Windows service/helper: TUN, маршруты, системный прокси,
       реестр) и непривилегированный TUI/CLI; IPC через named pipe с ACL текущего пользователя и проверкой
       токена/сеанса; single-instance lock.
+      Сделано: `apps/sayad` (IPC-сервер), `saya-platform/src/pipe.rs` (named pipe с DACL `SY/BA/OW`, проверка
+      PID клиента через `GetNamedPipeClientProcessId` + `process_alive`), `saya-ipc` (протокол), single-instance
+      lock в TUI/CLI. Осталось: перевести TUI/CLI на IPC-клиент к `sayad` (сейчас они используют `SayaDaemon`
+      in-process), регистрация службы/установщик и полноценная проверка токена/сеанса через Windows API.
 - [~] Хранение секретов: DPAPI для ключей/паролей в `state\`, ограниченный ACL; ротация логов; отладочный
       уровень только по явному флагу с предупреждением.
       Сделано: `saya-platform/src/dpapi.rs` (`protect`/`unprotect`, DPAPI текущего пользователя, тесты
@@ -339,11 +343,21 @@ Shadowsocks и также выходит через Tor; TCP-сайты откр
       бинарь `apps/sayad` (IPC-сервер: Accept loop, запросы Connect/Disconnect/Status/UpdateSettings/Shutdown,
       трансляция событий всем клиентам; `cargo build -p sayad`), `cargo audit`/CI. Single-instance lock уже подключён в
       `saya-tui` и `saya connect` (второй экземпляр получает понятное сообщение и завершается).
-- [ ] Устойчивость: восстановление после kill/питания для прокси и маршрутов, повторные попытки, понятные
+- [x] Устойчивость: восстановление после kill/питания для прокси и маршрутов, повторные попытки, понятные
       сообщения об ошибках, отмена всех операций.
-- [ ] Поставка: портативный zip и/или установщик, автозапуск (опционально), подпись бинарников (если доступна),
+      Реализовано: guard-объекты и stale-restore системного прокси (`proxy_backup.json`, M1) и TUN
+      (`TunGuard`/`tun_backup.json`, M3, восстановление при старте TUI/CLI/`saya disconnect`/`saya doctor`);
+      автовосстановление Tor (3 попытки/15 мин), перебор режимов/портов, отмена загрузки/подключения, таймауты;
+      fail-closed для TUN при падении Tor; понятные ошибки без секретов; single-instance lock.
+- [~] Поставка: портативный zip и/или установщик, автозапуск (опционально), подпись бинарников (если доступна),
       инструкция по SmartScreen, `cargo audit`/`cargo deny`, проверка лицензий зависимостей.
-- [ ] Финальное обновление `README.md`, скриншоты/демо TUI (текстом), `docs/`.
+      Сделано: `scripts/build-release.ps1` (portable zip с `saya.exe`, `saya-tui.exe`, `sayad.exe`, wintun.dll
+      при наличии), `deny.toml`, CI-воркфлоу (Windows fmt/clippy/test/release, Linux check), список лицензий в
+      `docs/THIRD_PARTY.md`. Не сделано: установщик, автозапуск, подпись, прогон `cargo audit`/`cargo deny` в
+      этой среде (нет установленных утилит/сети к реестру), раздел SmartScreen в README.
+- [~] Финальное обновление `README.md`, скриншоты/демо TUI (текстом), `docs/`.
+      README обновлён по режимам/командам, `docs/` актуализированы; осталось добавить текстовое демо TUI и
+      раздел SmartScreen после ручной проверки на Windows.
 
 **Критерий приёмки:** TUI можно запускать без прав администратора (режим `proxy`), а TUN/системный прокси
 включаются через `sayad` с одним UAC-запросом; секреты не видны в логах; упакованная сборка проходит матрицу

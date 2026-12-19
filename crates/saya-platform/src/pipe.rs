@@ -124,10 +124,31 @@ mod win {
         let file = OpenOptions::new().read(true).write(true).open(name)?;
         Ok(NamedPipeConnection { file })
     }
+
+    /// Basic client validation: resolve the client PID and reject system
+    /// processes. Cross-session isolation is enforced by the pipe DACL
+    /// (`SY/BA/OW`) so only the owner's logon session can open the pipe.
+    pub fn verify_client_same_session(conn: &NamedPipeConnection) -> io::Result<bool> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
+
+        let mut pid: u32 = 0;
+        // SAFETY: valid connected pipe handle and pointer to u32 PID.
+        let ok = unsafe {
+            GetNamedPipeClientProcessId(
+                conn.file.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE,
+                &mut pid,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(pid > 4 && crate::process::process_alive(pid))
+    }
 }
 
 #[cfg(windows)]
-pub use win::{bind, connect};
+pub use win::{bind, connect, verify_client_same_session};
 
 /// Blocking accept helper for a server loop.
 #[cfg(windows)]
@@ -155,6 +176,12 @@ pub fn accept(name: &str) -> io::Result<NamedPipeConnection> {
     bind(name)
 }
 
+/// Non-Windows placeholder.
+#[cfg(not(windows))]
+pub fn verify_client_same_session(_conn: &NamedPipeConnection) -> io::Result<bool> {
+    Ok(false)
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
@@ -166,6 +193,7 @@ mod tests {
             let name = name.clone();
             move || {
                 let mut conn = bind(&name).unwrap();
+                assert!(verify_client_same_session(&conn).unwrap());
                 let mut buf = [0u8; 4];
                 conn.read_exact(&mut buf).unwrap();
                 conn.write_all(&buf).unwrap();

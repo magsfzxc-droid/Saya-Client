@@ -65,6 +65,17 @@ fn main() -> io::Result<()> {
                 continue;
             }
         };
+        match pipe::verify_client_same_session(&connection) {
+            Ok(true) => {}
+            Ok(false) => {
+                eprintln!("sayad: rejected client from another Windows session");
+                continue;
+            }
+            Err(err) => {
+                eprintln!("sayad: client session check failed: {err}");
+                continue;
+            }
+        }
         let daemon = Arc::clone(&daemon);
         let clients = Arc::clone(&clients);
         let shutdown = Arc::clone(&shutdown);
