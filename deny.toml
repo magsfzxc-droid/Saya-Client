@@ -1,8 +1,29 @@
 [advisories]
-ignore = []
+# RUSTSEC-2026-0620: curve25519-dalek AVX-512 backend scalar multiplication bug.
+# It only affects the nightly-only AVX-512 backend of edwards/ristretto scalar
+# multiplication; `x25519-dalek` (the only user, via `boringtun`) does x-only
+# multiplication and is unaffected, and release builds use stable Rust with the
+# default serial backend. Remove the ignore once boringtun ships with
+# `x25519-dalek` 3 / `curve25519-dalek` >= 5.1.
+ignore = [
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend only; x25519-dalek in boringtun is x-only and unaffected, stable builds use serial backend" },
+]
 
 [licenses]
-allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "0BSD", "Zlib", "Unlicense", "BSL-1.0", "MPL-2.0"]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "0BSD",
+    "Zlib",
+    "Unlicense",
+    "BSL-1.0",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "CDLA-Permissive-2.0",
+]
 confidence-threshold = 0.8
 
 [bans]

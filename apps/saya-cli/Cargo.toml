@@ -16,9 +16,9 @@ path = "src/main.rs"
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 ctrlc = "3"
-saya-core = { path = "../../crates/saya-core" }
-saya-daemon = { path = "../../crates/saya-daemon" }
-saya-inbounds = { path = "../../crates/saya-inbounds" }
-saya-net = { path = "../../crates/saya-net" }
-saya-platform = { path = "../../crates/saya-platform" }
-saya-tor = { path = "../../crates/saya-tor" }
+saya-core = { path = "../../crates/saya-core", version = "0.1.0" }
+saya-daemon = { path = "../../crates/saya-daemon", version = "0.1.0" }
+saya-inbounds = { path = "../../crates/saya-inbounds", version = "0.1.0" }
+saya-net = { path = "../../crates/saya-net", version = "0.1.0" }
+saya-platform = { path = "../../crates/saya-platform", version = "0.1.0" }
+saya-tor = { path = "../../crates/saya-tor", version = "0.1.0" }

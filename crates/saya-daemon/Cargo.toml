@@ -10,13 +10,13 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-saya-core = { path = "../saya-core" }
-saya-inbounds = { path = "../saya-inbounds" }
-saya-ipc = { path = "../saya-ipc" }
-saya-net = { path = "../saya-net" }
-saya-platform = { path = "../saya-platform" }
-saya-tor = { path = "../saya-tor" }
-saya-tunnel = { path = "../saya-tunnel" }
+saya-core = { path = "../saya-core", version = "0.1.0" }
+saya-inbounds = { path = "../saya-inbounds", version = "0.1.0" }
+saya-ipc = { path = "../saya-ipc", version = "0.1.0" }
+saya-net = { path = "../saya-net", version = "0.1.0" }
+saya-platform = { path = "../saya-platform", version = "0.1.0" }
+saya-tor = { path = "../saya-tor", version = "0.1.0" }
+saya-tunnel = { path = "../saya-tunnel", version = "0.1.0" }
 thiserror = "2"
 
 [dev-dependencies]

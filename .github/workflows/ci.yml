@@ -18,12 +18,13 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace
       - run: cargo build --release -p saya-cli -p saya-tui -p sayad
+      - name: Install license/advisory tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-audit
       - name: License and advisory checks
         run: |
-          cargo install cargo-deny --locked
           cargo deny check
-          rustup toolchain install nightly --profile minimal
-          cargo install cargo-audit --locked
           cargo audit
 
   linux-check:

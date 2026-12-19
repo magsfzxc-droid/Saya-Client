@@ -1,0 +1,9 @@
+# cargo-audit configuration (read from `.cargo/audit.toml`).
+# Keep in sync with the advisory ignore in `deny.toml`.
+
+[advisories]
+# RUSTSEC-2026-0620: curve25519-dalek AVX-512 backend scalar multiplication bug.
+# Only the nightly-only AVX-512 backend is affected; `x25519-dalek` (used by
+# `boringtun`) does x-only multiplication and is unaffected, and release builds
+# use stable Rust with the default serial backend.
+ignore = ["RUSTSEC-2026-0620"]

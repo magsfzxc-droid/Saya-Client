@@ -14,7 +14,7 @@ name = "sayad"
 path = "src/main.rs"
 
 [dependencies]
-saya-core = { path = "../../crates/saya-core" }
-saya-daemon = { path = "../../crates/saya-daemon" }
-saya-ipc = { path = "../../crates/saya-ipc" }
-saya-platform = { path = "../../crates/saya-platform" }
+saya-core = { path = "../../crates/saya-core", version = "0.1.0" }
+saya-daemon = { path = "../../crates/saya-daemon", version = "0.1.0" }
+saya-ipc = { path = "../../crates/saya-ipc", version = "0.1.0" }
+saya-platform = { path = "../../crates/saya-platform", version = "0.1.0" }
