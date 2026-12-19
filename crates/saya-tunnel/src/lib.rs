@@ -11,6 +11,7 @@ pub mod dns;
 pub mod fakeip;
 pub mod flow;
 pub mod packet;
+pub mod policy;
 pub mod relay;
 pub mod runtime;
 pub mod udp;
@@ -28,6 +29,9 @@ pub use packet::{
     build_ipv4, build_udp, clamp_mss, internet_checksum, mss_for_mtu, parse_ipv4, parse_udp,
     Ipv4Header, UdpPacket, IPV4_HEADER_LEN, MAX_MSS, MIN_MSS, PROTO_ICMP, PROTO_TCP, PROTO_UDP,
     TCP_HEADER_LEN,
+};
+pub use policy::{
+    file_name_from_path, normalize_path, FlowProcess, PolicyDecision, PolicyEngine, RuleMatch,
 };
 pub use relay::{open_host_tunnel, open_tunnel, relay_tcp, resolve_target, DEFAULT_RELAY_IDLE};
 pub use runtime::{

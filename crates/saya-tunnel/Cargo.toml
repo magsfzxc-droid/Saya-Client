@@ -10,6 +10,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+saya-core = { path = "../saya-core" }
 saya-net = { path = "../saya-net" }
 saya-platform = { path = "../saya-platform" }
 smoltcp = { version = "0.12", default-features = false, features = [

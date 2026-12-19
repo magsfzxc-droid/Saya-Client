@@ -935,6 +935,7 @@ dependencies = [
 name = "saya-tunnel"
 version = "0.1.0"
 dependencies = [
+ "saya-core",
  "saya-net",
  "saya-platform",
  "smoltcp",
