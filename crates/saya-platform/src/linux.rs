@@ -118,6 +118,198 @@ pub fn render_resolv_conf(servers: &[String]) -> String {
     out
 }
 
+/// Convert a dotted IPv4 mask to a prefix length (e.g. `128.0.0.0` -> 1).
+pub fn mask_to_prefix(mask: &str) -> Option<u8> {
+    let addr: std::net::Ipv4Addr = mask.parse().ok()?;
+    let value = u32::from(addr);
+    let ones = value.leading_ones() as u8;
+    if value.checked_shl(u32::from(ones)).unwrap_or(0) == 0 {
+        Some(ones)
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux_impl {
+    use std::fs::{File, OpenOptions};
+    use std::io::{self, Read, Write};
+    use std::os::fd::AsRawFd;
+    use std::time::Duration;
+
+    use crate::error::PlatformError;
+    use crate::tun::{RouteBackend, RouteEntry};
+    use crate::wintun::TunDevice;
+
+    pub const TUNSETIFF: libc::c_ulong = 0x4004_54ca;
+    pub const IFF_TUN: libc::c_short = 0x0001;
+    pub const IFF_NO_PI: libc::c_short = 0x1000;
+
+    /// Linux TUN device backed by `/dev/net/tun`.
+    pub struct LinuxTun {
+        file: File,
+        name: String,
+    }
+
+    impl LinuxTun {
+        /// Open `/dev/net/tun` and create/attach the named interface.
+        pub fn open(name: &str) -> Result<Self, PlatformError> {
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(crate::linux::LINUX_TUN_DEVICE)
+                .map_err(|err| {
+                    PlatformError::Other(format!(
+                        "не удалось открыть {} (нужны права CAP_NET_ADMIN/root): {err}",
+                        crate::linux::LINUX_TUN_DEVICE
+                    ))
+                })?;
+            let mut ifreq = [0u8; 40];
+            let bytes = name.as_bytes();
+            let len = bytes.len().min(15);
+            ifreq[..len].copy_from_slice(&bytes[..len]);
+            let flags = (IFF_TUN | IFF_NO_PI).to_ne_bytes();
+            ifreq[16..18].copy_from_slice(&flags);
+            // SAFETY: valid fd and correctly sized ifreq buffer for TUNSETIFF.
+            let rc = unsafe { libc::ioctl(file.as_raw_fd(), TUNSETIFF, ifreq.as_mut_ptr()) };
+            if rc < 0 {
+                return Err(PlatformError::Other(format!(
+                    "ioctl TUNSETIFF failed: {}",
+                    io::Error::last_os_error()
+                )));
+            }
+            Ok(Self {
+                file,
+                name: name.to_owned(),
+            })
+        }
+    }
+
+    impl TunDevice for LinuxTun {
+        fn read_packet(&self, timeout: Duration) -> Option<Vec<u8>> {
+            let fd = self.file.as_raw_fd();
+            let mut pfd = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let millis = timeout.as_millis().min(i32::MAX as u128) as i32;
+            // SAFETY: single valid pollfd; timeout in ms.
+            let ready = unsafe { libc::poll(&mut pfd, 1, millis) };
+            if ready <= 0 || (pfd.revents & libc::POLLIN) == 0 {
+                return None;
+            }
+            let mut buf = vec![0u8; crate::tun::TUN_MTU_PACKET];
+            let mut file = &self.file;
+            match file.read(&mut buf) {
+                Ok(n) if n > 0 => {
+                    buf.truncate(n);
+                    Some(buf)
+                }
+                _ => None,
+            }
+        }
+
+        fn write_packet(&self, packet: &[u8]) -> bool {
+            let mut file = &self.file;
+            file.write_all(packet).is_ok()
+        }
+
+        fn name(&self) -> &str {
+            &self.name
+        }
+    }
+
+    #[derive(Debug, Default, Clone, Copy)]
+    pub struct LinuxRouteBackend;
+
+    fn run(args: &[String]) -> Result<(), PlatformError> {
+        let output = std::process::Command::new("ip")
+            .args(args)
+            .output()
+            .map_err(PlatformError::Io)?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(PlatformError::Other(format!(
+                "ip {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr).trim()
+            )))
+        }
+    }
+
+    impl RouteBackend for LinuxRouteBackend {
+        fn add_route(&self, route: &RouteEntry) -> Result<(), PlatformError> {
+            if route.destination.contains(':') {
+                run(&[
+                    "-6".into(),
+                    "route".into(),
+                    "add".into(),
+                    format!("{}/{}", route.destination, route.mask),
+                    "dev".into(),
+                    route.gateway.clone(),
+                    "metric".into(),
+                    "1".into(),
+                ])
+            } else {
+                let prefix = crate::linux::mask_to_prefix(&route.mask).ok_or_else(|| {
+                    PlatformError::Other(format!("invalid IPv4 mask {}", route.mask))
+                })?;
+                run(&[
+                    "route".into(),
+                    "add".into(),
+                    format!("{}/{}", route.destination, prefix),
+                    "via".into(),
+                    route.gateway.clone(),
+                    "metric".into(),
+                    "1".into(),
+                ])
+            }
+        }
+
+        fn delete_route(&self, route: &RouteEntry) -> Result<(), PlatformError> {
+            if route.destination.contains(':') {
+                run(&[
+                    "-6".into(),
+                    "route".into(),
+                    "del".into(),
+                    format!("{}/{}", route.destination, route.mask),
+                    "dev".into(),
+                    route.gateway.clone(),
+                ])
+            } else {
+                let prefix = crate::linux::mask_to_prefix(&route.mask).ok_or_else(|| {
+                    PlatformError::Other(format!("invalid IPv4 mask {}", route.mask))
+                })?;
+                run(&[
+                    "route".into(),
+                    "del".into(),
+                    format!("{}/{}", route.destination, prefix),
+                    "via".into(),
+                    route.gateway.clone(),
+                ])
+            }
+        }
+
+        fn snapshot_dns(&self, _adapter: &str) -> Result<Vec<String>, PlatformError> {
+            let text = std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
+            Ok(crate::linux::parse_resolv_conf(&text))
+        }
+
+        fn set_dns(&self, _adapter: &str, servers: &[String]) -> Result<(), PlatformError> {
+            std::fs::write(
+                "/etc/resolv.conf",
+                crate::linux::render_resolv_conf(servers),
+            )
+            .map_err(PlatformError::Io)
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use linux_impl::{LinuxRouteBackend, LinuxTun};
+
 #[cfg(test)]
 mod tests {
     use super::*;

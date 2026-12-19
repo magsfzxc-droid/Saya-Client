@@ -393,16 +393,93 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod imp {
+    use super::*;
+    use crate::linux::{parse_proc_net_table, select_proc_tcp_inode, ProcNetRow};
+
+    /// Read `/proc/<pid>/exe` symlink.
+    pub fn process_image_path(pid: u32) -> Option<String> {
+        if pid == 0 {
+            return None;
+        }
+        std::fs::read_link(format!("/proc/{pid}/exe"))
+            .ok()
+            .map(|path| path.display().to_string())
+    }
+
+    /// Find the PID that owns a socket inode by scanning `/proc/<pid>/fd`.
+    fn pid_for_inode(inode: u64) -> Option<u32> {
+        if inode == 0 {
+            return None;
+        }
+        let target = format!("socket:[{inode}]");
+        let entries = std::fs::read_dir("/proc").ok()?;
+        for entry in entries.flatten() {
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|s| s.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let Ok(fds) = std::fs::read_dir(entry.path().join("fd")) else {
+                continue;
+            };
+            for fd in fds.flatten() {
+                if let Ok(link) = std::fs::read_link(fd.path()) {
+                    if link.to_string_lossy() == target {
+                        return Some(pid);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn tcp_rows() -> Vec<ProcNetRow> {
+        std::fs::read_to_string("/proc/net/tcp")
+            .map(|text| parse_proc_net_table(&text))
+            .unwrap_or_default()
+    }
+
+    fn udp_rows() -> Vec<ProcNetRow> {
+        std::fs::read_to_string("/proc/net/udp")
+            .map(|text| parse_proc_net_table(&text))
+            .unwrap_or_default()
+    }
+
+    pub fn find_tcp_owner_pid(
+        local_addr: Ipv4Addr,
+        local_port: u16,
+        remote_addr: Ipv4Addr,
+        remote_port: u16,
+    ) -> Option<u32> {
+        let rows = tcp_rows();
+        let inode = select_proc_tcp_inode(&rows, local_addr, local_port, remote_addr, remote_port)?;
+        pid_for_inode(inode)
+    }
+
+    pub fn find_udp_owner_pid(local_addr: Ipv4Addr, local_port: u16) -> Option<u32> {
+        let rows = udp_rows();
+        let row = rows.iter().find(|row| {
+            row.local_port == local_port
+                && (row.local_addr == local_addr || row.local_addr.is_unspecified())
+        })?;
+        pid_for_inode(row.inode)
+    }
+}
+
+#[cfg(all(not(windows), not(target_os = "linux")))]
 mod imp {
     use super::*;
 
-    /// Non-Windows stub; the Linux `/proc` implementation arrives in M7.
+    /// Non-Windows/Linux stub.
     pub fn process_image_path(_pid: u32) -> Option<String> {
         None
     }
 
-    /// Non-Windows stub.
+    /// Non-Windows/Linux stub.
     pub fn find_tcp_owner_pid(
         _local_addr: Ipv4Addr,
         _local_port: u16,
@@ -412,7 +489,7 @@ mod imp {
         None
     }
 
-    /// Non-Windows stub.
+    /// Non-Windows/Linux stub.
     pub fn find_udp_owner_pid(_local_addr: Ipv4Addr, _local_port: u16) -> Option<u32> {
         None
     }

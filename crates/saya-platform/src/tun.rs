@@ -25,6 +25,8 @@ pub const TUN_IPV4_ADDRESS: &str = "10.66.0.1";
 pub const TUN_IPV4_PREFIX: u8 = 24;
 /// Virtual DNS address answered by the in-process interceptor.
 pub const TUN_DNS_ADDRESS: &str = "10.66.0.53";
+/// Receive buffer size for reading one packet from a TUN device.
+pub const TUN_MTU_PACKET: usize = 65536;
 
 /// A single route table entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -362,12 +364,33 @@ impl RouteBackend for CommandRouteBackend {
     }
 }
 
-/// Non-Windows stub: route/DNS manipulation is not implemented yet.
-#[cfg(not(windows))]
+/// Linux backend delegating to `ip route` and `/etc/resolv.conf`.
+#[cfg(target_os = "linux")]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CommandRouteBackend;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+impl RouteBackend for CommandRouteBackend {
+    fn add_route(&self, route: &RouteEntry) -> Result<(), PlatformError> {
+        crate::linux::LinuxRouteBackend.add_route(route)
+    }
+    fn delete_route(&self, route: &RouteEntry) -> Result<(), PlatformError> {
+        crate::linux::LinuxRouteBackend.delete_route(route)
+    }
+    fn snapshot_dns(&self, adapter: &str) -> Result<Vec<String>, PlatformError> {
+        crate::linux::LinuxRouteBackend.snapshot_dns(adapter)
+    }
+    fn set_dns(&self, adapter: &str, servers: &[String]) -> Result<(), PlatformError> {
+        crate::linux::LinuxRouteBackend.set_dns(adapter, servers)
+    }
+}
+
+/// Non-Windows/Linux stub: route/DNS manipulation is not implemented yet.
+#[cfg(all(not(windows), not(target_os = "linux")))]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CommandRouteBackend;
+
+#[cfg(all(not(windows), not(target_os = "linux")))]
 impl RouteBackend for CommandRouteBackend {
     fn add_route(&self, _route: &RouteEntry) -> Result<(), PlatformError> {
         Err(PlatformError::Unsupported(

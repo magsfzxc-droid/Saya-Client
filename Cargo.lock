@@ -1243,6 +1243,7 @@ dependencies = [
 name = "saya-platform"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "libloading",
  "saya-core",
  "serde",

@@ -134,15 +134,73 @@ impl TunnelBackend for PlatformTunnel {
         }))
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    fn start(&self, ctx: TunnelStartContext) -> Result<Box<dyn TunnelHandle>, PlatformError> {
+        use std::sync::atomic::{AtomicBool, AtomicU16};
+        use std::sync::Arc;
+        use std::thread;
+
+        use saya_platform::{
+            all_tun_routes, CommandRouteBackend, LinuxTun, TunGuard, TUN_ADAPTER_NAME,
+            TUN_DNS_ADDRESS, TUN_IPV4_ADDRESS,
+        };
+        use saya_tunnel::{run_tunnel_with_options, TunnelConfig};
+
+        let TunnelStartContext {
+            socks_port: requested_port,
+            backup_path,
+            split_tunneling,
+            rule_sink,
+            ..
+        } = ctx;
+        let device = LinuxTun::open("saya0")?;
+        let routes = all_tun_routes(TUN_IPV4_ADDRESS, TUN_ADAPTER_NAME);
+        let dns = [TUN_DNS_ADDRESS.to_owned()];
+        let guard = TunGuard::apply(
+            CommandRouteBackend,
+            backup_path,
+            TUN_ADAPTER_NAME,
+            &routes,
+            &dns,
+        )?;
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let socks_port = Arc::new(AtomicU16::new(requested_port));
+        let config = TunnelConfig {
+            socks_port: requested_port,
+            split_tunneling,
+            ..TunnelConfig::default()
+        };
+        let port_thread = Arc::clone(&socks_port);
+        let shutdown_thread = Arc::clone(&shutdown);
+        let thread = thread::Builder::new()
+            .name("saya-tun".to_owned())
+            .spawn(move || {
+                let _ = run_tunnel_with_options(
+                    Box::new(device),
+                    config,
+                    port_thread,
+                    shutdown_thread,
+                    rule_sink,
+                );
+            })
+            .map_err(PlatformError::Io)?;
+        Ok(Box::new(PlatformTunnelHandle {
+            shutdown,
+            socks_port,
+            thread: Some(thread),
+            guard: Some(guard),
+        }))
+    }
+
+    #[cfg(all(not(windows), not(target_os = "linux")))]
     fn start(&self, _ctx: TunnelStartContext) -> Result<Box<dyn TunnelHandle>, PlatformError> {
         Err(PlatformError::Unsupported(
-            "режим TUN доступен только на Windows".into(),
+            "режим TUN недоступен на этой платформе".into(),
         ))
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 struct PlatformTunnelHandle {
     shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>,
     socks_port: std::sync::Arc<std::sync::atomic::AtomicU16>,
@@ -150,7 +208,7 @@ struct PlatformTunnelHandle {
     guard: Option<saya_platform::TunGuard<saya_platform::CommandRouteBackend>>,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 impl TunnelHandle for PlatformTunnelHandle {
     fn set_socks_port(&self, port: u16) {
         self.socks_port
@@ -170,7 +228,7 @@ impl TunnelHandle for PlatformTunnelHandle {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 impl Drop for PlatformTunnelHandle {
     fn drop(&mut self) {
         self.shutdown
