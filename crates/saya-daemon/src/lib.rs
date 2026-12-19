@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod inbound;
+pub mod remote;
 pub mod tunnel;
 
 use std::net::SocketAddr;
@@ -26,6 +27,7 @@ pub use inbound::{
     InboundBackend, InboundHandle, InboundStatusSink, InboundStatusSnapshot,
     PlatformInboundBackend, ShadowsocksStartContext, WireguardStartContext,
 };
+pub use remote::{DaemonClient, RemoteClient};
 pub use tunnel::{PlatformTunnel, TunnelBackend, TunnelHandle, TunnelStartContext};
 
 /// Errors returned by daemon commands.

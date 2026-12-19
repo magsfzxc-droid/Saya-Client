@@ -8,15 +8,17 @@
 
 use std::io::{self, Read, Write};
 
-use saya_core::{DaemonEvent, Settings, TorMode, WorkMode};
+use saya_core::{DaemonEvent, DaemonState, Settings, TorMode, WorkMode};
 use serde::{Deserialize, Serialize};
 
 /// Protocol version.
 pub const IPC_PROTOCOL_VERSION: u32 = 1;
 /// Maximum accepted frame size (1 MiB).
 pub const MAX_FRAME_SIZE: usize = 1024 * 1024;
-/// Default Windows named pipe name.
+/// Default Windows named pipe name (requests/responses).
 pub const PIPE_NAME: &str = r"\\.\pipe\saya-daemon";
+/// Event stream pipe name (server pushes `Response::Event` frames).
+pub const PIPE_EVENTS_NAME: &str = r"\\.\pipe\saya-daemon-events";
 
 /// Requests from a frontend to the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +32,8 @@ pub enum Request {
     Status,
     /// Start connecting with an optional Tor mode.
     Connect { tor_mode: Option<TorMode> },
+    /// Re-run the exit-IP check.
+    RefreshIp,
     /// Stop connecting and restore system state.
     Disconnect,
     /// Persist and apply settings.
@@ -47,11 +51,32 @@ pub enum Response {
     /// Pong reply.
     Pong,
     /// Status snapshot.
+    Status { status: Box<StatusPayload> },
+    /// Generic success reply.
     Ok,
     /// Error text (never contains secrets).
     Error { message: String },
     /// Daemon event pushed to subscribers.
     Event { event: Box<DaemonEvent> },
+}
+
+/// Allocated Tor ports in an IPC status snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpcPorts {
+    pub socks: u16,
+    pub http: u16,
+    pub control: u16,
+}
+
+/// Daemon status returned by [`Request::Status`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusPayload {
+    pub state: DaemonState,
+    pub settings: Box<Settings>,
+    pub ports: Option<IpcPorts>,
+    pub tunnel_active: bool,
+    pub inbound_active: bool,
+    pub system_proxy_active: bool,
 }
 
 /// Convenience constructor for a status request.
@@ -78,7 +103,9 @@ pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, value: &T) -> io::Res
     }
     writer.write_all(&(payload.len() as u32).to_be_bytes())?;
     writer.write_all(&payload)?;
-    writer.flush()
+    // Do not call FlushFileBuffers on Windows pipes: it can block until the
+    // peer consumes all bytes; pipe writes are already delivered immediately.
+    Ok(())
 }
 
 /// Read one length-prefixed JSON frame; returns `None` on clean EOF.

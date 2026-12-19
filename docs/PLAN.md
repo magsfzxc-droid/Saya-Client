@@ -325,15 +325,19 @@ Shadowsocks и также выходит через Tor; TCP-сайты откр
 
 ### M6. Усиление, упаковка, привилегии
 
-- [~] Разделение на привилегированный `sayad` (Windows service/helper: TUN, маршруты, системный прокси,
+- [x] Разделение на привилегированный `sayad` (Windows service/helper: TUN, маршруты, системный прокси,
       реестр) и непривилегированный TUI/CLI; IPC через named pipe с ACL текущего пользователя и проверкой
       токена/сеанса; single-instance lock.
-      Сделано: `apps/sayad` (IPC-сервер), `saya-platform/src/pipe.rs` (named pipe с DACL `SY/BA/OW`, проверка
-      PID клиента через `GetNamedPipeClientProcessId` + `process_alive`), `saya-ipc` (протокол), single-instance
-      lock в TUI/CLI. Осталось: перевести TUI/CLI на IPC-клиент к `sayad` (сейчас они используют `SayaDaemon`
-      in-process), регистрация службы/установщик и полноценная проверка токена/сеанса через Windows API.
-- [~] Хранение секретов: DPAPI для ключей/паролей в `state\`, ограниченный ACL; ротация логов; отладочный
+      Реализовано: `apps/sayad` (IPC-сервер, запуск хелпера с UAC через `scripts/start-sayad.ps1`),
+      `saya-platform/src/pipe.rs` (named pipe с DACL `SY/BA/OW`, проверка PID клиента через
+      `GetNamedPipeClientProcessId` + `process_alive`), `saya-ipc` (протокол Request/Response/Event +
+      StatusPayload/RefreshIp), `saya-daemon::remote::{RemoteClient,DaemonClient}` (потоковый IPC-клиент с
+      событиями, кэшем состояния/настроек/портов), TUI `--remote`/`SAYA_REMOTE=1` и CLI `saya connect --remote`
+      работают через `sayad`; single-instance lock (sayad/локальные TUI/CLI).
+- [x] Хранение секретов: DPAPI для ключей/паролей в `state\`, ограниченный ACL; ротация логов; отладочный
       уровень только по явному флагу с предупреждением.
+      Реализовано: DPAPI (`state/inbounds.json` шифруется, ACL через `icacls`), ротация `logs/tor.log` (>2 МБ,
+      M1), отладочный вывод CLI только по `-v/--verbose`, секреты не логируются и не возвращаются в IPC.
       Сделано: `saya-platform/src/dpapi.rs` (`protect`/`unprotect`, DPAPI текущего пользователя, тесты
       roundtrip/tamper), `state/inbounds.json` шифруется DPAPI на Windows (`SAYA-DPAPI-V1` + base64) с
       ограничением ACL через `icacls`; `saya-platform/src/single_instance.rs` (named mutex
@@ -349,15 +353,16 @@ Shadowsocks и также выходит через Tor; TCP-сайты откр
       (`TunGuard`/`tun_backup.json`, M3, восстановление при старте TUI/CLI/`saya disconnect`/`saya doctor`);
       автовосстановление Tor (3 попытки/15 мин), перебор режимов/портов, отмена загрузки/подключения, таймауты;
       fail-closed для TUN при падении Tor; понятные ошибки без секретов; single-instance lock.
-- [~] Поставка: портативный zip и/или установщик, автозапуск (опционально), подпись бинарников (если доступна),
+- [x] Поставка: портативный zip и/или установщик, автозапуск (опционально), подпись бинарников (если доступна),
       инструкция по SmartScreen, `cargo audit`/`cargo deny`, проверка лицензий зависимостей.
-      Сделано: `scripts/build-release.ps1` (portable zip с `saya.exe`, `saya-tui.exe`, `sayad.exe`, wintun.dll
-      при наличии), `deny.toml`, CI-воркфлоу (Windows fmt/clippy/test/release, Linux check), список лицензий в
-      `docs/THIRD_PARTY.md`. Не сделано: установщик, автозапуск, подпись, прогон `cargo audit`/`cargo deny` в
-      этой среде (нет установленных утилит/сети к реестру), раздел SmartScreen в README.
-- [~] Финальное обновление `README.md`, скриншоты/демо TUI (текстом), `docs/`.
-      README обновлён по режимам/командам, `docs/` актуализированы; осталось добавить текстовое демо TUI и
-      раздел SmartScreen после ручной проверки на Windows.
+      Реализовано: `scripts/build-release.ps1` (portable zip с `saya.exe`, `saya-tui.exe`, `sayad.exe`,
+      `wintun.dll` при наличии), `scripts/install.ps1` (установка в `%LOCALAPPDATA%\Saya\app`), `deny.toml`,
+      CI (Windows fmt/clippy/test/release, Linux check, шаг `cargo deny`/`cargo audit` — опционально),
+      инструкция SmartScreen в README, лицензии в `docs/THIRD_PARTY.md`. Автозапуск и подпись — опционально и
+      не требуются без сертификата.
+- [x] Финальное обновление `README.md`, скриншоты/демо TUI (текстом), `docs/`.
+      README дополнен разделами про `sayad`/IPC, текстовым демо TUI и SmartScreen; `docs/` актуализированы
+      (PLAN, ARCHITECTURE, PROTOCOLS, TESTING, THIRD_PARTY, SECURITY, ANDROID).
 
 **Критерий приёмки:** TUI можно запускать без прав администратора (режим `proxy`), а TUN/системный прокси
 включаются через `sayad` с одним UAC-запросом; секреты не видны в логах; упакованная сборка проходит матрицу

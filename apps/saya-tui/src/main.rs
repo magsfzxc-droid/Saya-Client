@@ -8,7 +8,6 @@ mod app;
 mod ui;
 
 use std::io;
-use std::sync::Arc;
 use std::time::Duration;
 
 use app::{App, UiAction};
@@ -20,7 +19,7 @@ use ratatui::crossterm::terminal::{
 };
 use ratatui::Terminal;
 use saya_core::{AppPaths, Settings};
-use saya_daemon::SayaDaemon;
+use saya_daemon::DaemonClient;
 
 /// Restores the terminal even if the run loop panics.
 struct TerminalGuard;
@@ -33,20 +32,35 @@ impl Drop for TerminalGuard {
 }
 
 fn main() -> io::Result<()> {
-    let _instance = match saya_platform::SingleInstanceGuard::acquire() {
-        Ok(guard) => guard,
-        Err(err) => {
-            eprintln!("Saya Client: {err}");
-            return Ok(());
+    let remote = std::env::args().any(|arg| arg == "--remote")
+        || std::env::var("SAYA_REMOTE").is_ok_and(|v| v == "1");
+    let _instance = if remote {
+        None
+    } else {
+        match saya_platform::SingleInstanceGuard::acquire() {
+            Ok(guard) => Some(guard),
+            Err(err) => {
+                eprintln!("Saya Client: {err}");
+                return Ok(());
+            }
         }
     };
     let paths = AppPaths::from_env();
     paths.ensure().ok();
     let settings = Settings::load(&paths.settings_file()).unwrap_or_default();
-    let daemon = Arc::new(SayaDaemon::with_platform_proxy(paths, settings.clone()));
+    let daemon = if remote {
+        match DaemonClient::remote() {
+            Ok(client) => client,
+            Err(err) => {
+                eprintln!("Saya Client: {err}");
+                return Ok(());
+            }
+        }
+    } else {
+        DaemonClient::local(paths, settings, true)
+    };
     let rx = daemon.subscribe();
-
-    let mut app = App::new(settings, daemon.state());
+    let mut app = App::new(daemon.settings(), daemon.state());
 
     enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -67,7 +81,7 @@ fn main() -> io::Result<()> {
 fn run(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     app: &mut App,
-    daemon: &Arc<SayaDaemon>,
+    daemon: &DaemonClient,
     rx: &std::sync::mpsc::Receiver<saya_core::DaemonEvent>,
 ) -> io::Result<()> {
     loop {
@@ -109,7 +123,7 @@ fn run(
     Ok(())
 }
 
-fn save_settings(daemon: &Arc<SayaDaemon>, app: &mut App) {
+fn save_settings(daemon: &DaemonClient, app: &mut App) {
     match daemon.update_settings(app.settings.clone()) {
         Ok(()) => {
             app.settings = daemon.settings();

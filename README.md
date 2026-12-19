@@ -97,6 +97,39 @@ saya doctor                         # самопроверка окружени�
 режиме `tun-split`. Планируемые команды следующих этапов (`saya export wireguard|shadowsocks ...`, `saya mode ...`)
 появятся после реализации VPN-входов (M5).
 
+## Запуск без прав администратора (sayad + IPC)
+
+```powershell
+cargo build --release -p saya-cli -p saya-tui -p sayad
+pwsh -File scripts/start-sayad.ps1          # один запрос UAC, sayad слушает \\.\pipe\saya-daemon
+saya-tui --remote                           # или SAYA_REMOTE=1 — TUI без прав администратора
+saya connect --remote --work-mode tun       # CLI через sayad (TUN/системный прокси применяет sayad)
+saya daemon-status                          # состояние/режим/порты запущенного sayad по IPC
+pwsh -File scripts/install.ps1              # установка собранного bundle в %LOCALAPPDATA%\Saya\app
+```
+
+Канал `\\.\pipe\saya-daemon` имеет DACL `SY/BA/OW` (SYSTEM, администраторы, владелец), `sayad` проверяет PID
+клиента; секреты шифруются DPAPI. Без `sayad` TUI/CLI работают в локальном режиме (режим `proxy` не требует
+прав администратора).
+
+### Демо TUI (текстом)
+
+```
+┌ Saya Client 0.1.0 ─────────────────────────────┐
+│ Подключено  TUN-туннель запущен                │
+└────────────────────────────────────────────────┘
+ Режим работы: tun-split     Способ Tor: Авто (auto)
+ Порты: SOCKS5 127.0.0.1:9150  HTTP 127.0.0.1:9080  Control 127.0.0.1:9151
+ Выходной IP: 185.220.101.1 — Германия Berlin (Tor: да)
+ Журнал: [правило] C:\Apps\browser.exe → direct
+ c-подкл d-откл r-IP m-режим a-приложения s-настройки p-прокси q-выход
+```
+
+## SmartScreen
+
+Сборки без подписи кода могут вызвать предупреждение Microsoft Defender SmartScreen: выберите
+«Подробнее» → «Выполнить в любом случае». Официальная подпись появится при наличии сертификата.
+
 ## Где хранятся данные
 
 `%LOCALAPPDATA%\Saya` (переопределяется переменной окружения `SAYA_HOME`):

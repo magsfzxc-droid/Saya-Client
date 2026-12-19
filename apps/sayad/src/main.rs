@@ -1,9 +1,6 @@
-//! `sayad` — background daemon exposing [`SayaDaemon`] over the local Windows
-//! named pipe `\\.\pipe\saya-daemon` (private DACL: SYSTEM/Administrators/owner).
-//!
-//! Run elevated if TUN / system-proxy management is required. Frontends send
-//! `saya_ipc::Request` frames and receive `Response` frames (including pushed
-//! daemon events).
+//! `sayad` — background daemon exposing [`SayaDaemon`] over local Windows named
+//! pipes with private DACLs: `\\.\pipe\saya-daemon` (requests/responses) and
+//! `\\.\pipe\saya-daemon-events` (pushed daemon events).
 
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,15 +10,10 @@ use std::time::Duration;
 
 use saya_core::{AppPaths, Settings};
 use saya_daemon::SayaDaemon;
-use saya_ipc::{read_frame, write_frame, Request, Response, IPC_PROTOCOL_VERSION, PIPE_NAME};
+use saya_ipc::{
+    read_frame, write_frame, Request, Response, IPC_PROTOCOL_VERSION, PIPE_EVENTS_NAME, PIPE_NAME,
+};
 use saya_platform::{pipe, SingleInstanceGuard};
-
-struct Client {
-    id: u64,
-    tx: Sender<Response>,
-}
-
-static NEXT_CLIENT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 fn main() -> io::Result<()> {
     let _instance = match SingleInstanceGuard::acquire() {
@@ -36,26 +28,26 @@ fn main() -> io::Result<()> {
     let settings = Settings::load(&paths.settings_file()).unwrap_or_default();
     let daemon = Arc::new(SayaDaemon::with_platform_proxy(paths, settings));
 
-    let clients: Arc<Mutex<Vec<Client>>> = Arc::new(Mutex::new(Vec::new()));
+    // Event fan-out: subscribe to daemon events and broadcast to event-pipe clients.
+    let event_clients: Arc<Mutex<Vec<Sender<Response>>>> = Arc::new(Mutex::new(Vec::new()));
+    spawn_event_pipe(event_clients.clone());
 
-    // Forward daemon events to every connected frontend.
     let rx = daemon.subscribe();
-    let event_clients = Arc::clone(&clients);
-    std::thread::Builder::new()
+    let broadcast_clients = Arc::clone(&event_clients);
+    let _ = std::thread::Builder::new()
         .name("sayad-events".to_owned())
         .spawn(move || {
             while let Ok(event) = rx.recv() {
                 let response = Response::Event {
                     event: Box::new(event),
                 };
-                let mut clients = event_clients.lock().unwrap_or_else(|p| p.into_inner());
-                clients.retain(|client| client.tx.send(response.clone()).is_ok());
+                let mut clients = broadcast_clients.lock().unwrap_or_else(|p| p.into_inner());
+                clients.retain(|tx| tx.send(response.clone()).is_ok());
             }
-        })
-        .ok();
+        });
+
     let shutdown = Arc::new(AtomicBool::new(false));
     eprintln!("sayad: listening on {PIPE_NAME}");
-
     while !shutdown.load(Ordering::SeqCst) {
         let connection = match pipe::accept(PIPE_NAME) {
             Ok(conn) => conn,
@@ -68,74 +60,62 @@ fn main() -> io::Result<()> {
         match pipe::verify_client_same_session(&connection) {
             Ok(true) => {}
             Ok(false) => {
-                eprintln!("sayad: rejected client from another Windows session");
+                eprintln!("sayad: rejected client (session/pid check)");
                 continue;
             }
             Err(err) => {
-                eprintln!("sayad: client session check failed: {err}");
+                eprintln!("sayad: client check failed: {err}");
                 continue;
             }
         }
         let daemon = Arc::clone(&daemon);
-        let clients = Arc::clone(&clients);
-        let shutdown = Arc::clone(&shutdown);
-        std::thread::Builder::new()
+        let _ = std::thread::Builder::new()
             .name("sayad-client".to_owned())
-            .spawn(move || handle_client(connection, daemon, clients, shutdown))
-            .ok();
+            .spawn(move || handle_client(connection, daemon));
     }
     daemon.shutdown(Duration::from_secs(5));
     Ok(())
 }
 
-fn handle_client(
-    mut connection: pipe::NamedPipeConnection,
-    daemon: Arc<SayaDaemon>,
-    clients: Arc<Mutex<Vec<Client>>>,
-    shutdown: Arc<AtomicBool>,
-) {
-    let Ok(writer_conn) = connection.try_clone() else {
-        return;
-    };
-    let (tx, rx) = mpsc::channel::<Response>();
-    let client_id = NEXT_CLIENT_ID.fetch_add(1, Ordering::SeqCst);
-    clients
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .push(Client {
-            id: client_id,
-            tx: tx.clone(),
-        });
-    let writer = std::thread::Builder::new()
-        .name("sayad-writer".to_owned())
-        .spawn(move || {
-            let mut writer_conn = writer_conn;
-            while let Ok(response) = rx.recv() {
-                if write_frame(&mut writer_conn, &response).is_err() {
-                    break;
-                }
+/// Accept loop for the read-only event stream pipe.
+fn spawn_event_pipe(clients: Arc<Mutex<Vec<Sender<Response>>>>) {
+    let _ = std::thread::Builder::new()
+        .name("sayad-event-accept".to_owned())
+        .spawn(move || loop {
+            let Ok(conn) = pipe::accept(PIPE_EVENTS_NAME) else {
+                std::thread::sleep(Duration::from_millis(300));
+                continue;
+            };
+            if !matches!(pipe::verify_client_same_session(&conn), Ok(true)) {
+                continue;
             }
+            let (tx, rx) = mpsc::channel::<Response>();
+            clients.lock().unwrap_or_else(|p| p.into_inner()).push(tx);
+            let _ = std::thread::Builder::new()
+                .name("sayad-event-writer".to_owned())
+                .spawn(move || {
+                    let mut conn = conn;
+                    while let Ok(response) = rx.recv() {
+                        if write_frame(&mut conn, &response).is_err() {
+                            break;
+                        }
+                    }
+                });
         });
+}
 
+fn handle_client(mut connection: pipe::NamedPipeConnection, daemon: Arc<SayaDaemon>) {
     while let Ok(Some(request)) = read_frame::<_, Request>(&mut connection) {
         let exit = matches!(request, Request::Shutdown);
         let response = handle_request(&daemon, request);
-        if tx.send(response).is_err() {
-            break;
+        if write_frame(&mut connection, &response).is_err() {
+            return;
         }
         if exit {
             daemon.shutdown(Duration::from_secs(5));
-            shutdown.store(true, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(150));
             std::process::exit(0);
         }
-    }
-    clients
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .retain(|c| c.id != client_id);
-    if let Ok(handle) = writer {
-        let _ = handle.join();
     }
 }
 
@@ -146,10 +126,30 @@ fn handle_request(daemon: &SayaDaemon, request: Request) -> Response {
         },
         Request::Ping => Response::Pong,
         Request::Status => {
-            if let Some(ports) = daemon.ports() {
-                let _ = ports;
+            let ports = daemon.ports().map(|p| saya_ipc::IpcPorts {
+                socks: p.socks,
+                http: p.http,
+                control: p.control,
+            });
+            Response::Status {
+                status: Box::new(saya_ipc::StatusPayload {
+                    state: daemon.state(),
+                    settings: Box::new(daemon.settings()),
+                    ports,
+                    tunnel_active: daemon.tunnel_active(),
+                    inbound_active: daemon.inbound_active(),
+                    system_proxy_active: daemon.system_proxy_active(),
+                }),
             }
-            Response::Ok
+        }
+        Request::RefreshIp => {
+            if daemon.refresh_ip() {
+                Response::Ok
+            } else {
+                Response::Error {
+                    message: "проверка IP доступна только при подключении".into(),
+                }
+            }
         }
         Request::Connect { tor_mode } => {
             if daemon.connect(tor_mode) {

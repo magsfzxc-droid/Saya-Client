@@ -14,7 +14,7 @@ use saya_core::{
     country_name, AppPaths, AppRule, DaemonEvent, DaemonState, LogLevel, MatchKind, RuleAction,
     Settings, SplitPolicy, TorMode, WorkMode, APP_NAME, APP_VERSION,
 };
-use saya_daemon::SayaDaemon;
+use saya_daemon::DaemonClient;
 use saya_inbounds::{
     load_or_create_secrets, shadowsocks_profile_json, shadowsocks_uri, wireguard_client_config,
 };
@@ -56,6 +56,8 @@ enum Commands {
     Shadowsocks(ShadowsocksArgs),
     /// Показать или экспортировать клиентский конфиг WireGuard-входа (содержит ключ!)
     Wireguard(WireguardArgs),
+    /// Запросить состояние у запущенного IPC-демона sayad
+    DaemonStatus,
 }
 
 #[derive(clap::Args, Debug)]
@@ -149,6 +151,9 @@ struct ConnectArgs {
     /// Показывать технические сообщения Tor
     #[arg(long, short)]
     verbose: bool,
+    /// Работать через IPC-демон sayad (для TUN/системного прокси без прав администратора у CLI)
+    #[arg(long)]
+    remote: bool,
 }
 
 /// Parse a CLI work mode (only implemented modes are accepted).
@@ -279,7 +284,7 @@ enum Action {
     Break,
 }
 
-fn handle_event(event: &DaemonEvent, ctx: &mut ConnectCtx, daemon: &SayaDaemon) -> Action {
+fn handle_event(event: &DaemonEvent, ctx: &mut ConnectCtx, daemon: &DaemonClient) -> Action {
     match event {
         DaemonEvent::Log { level, text, .. } => {
             if *level == LogLevel::Debug && !ctx.verbose {
@@ -382,11 +387,17 @@ fn run_connect(paths: &AppPaths, mut settings: Settings, args: &ConnectArgs) -> 
         settings.work_mode = work_mode;
         settings.sanitize();
     }
-    let _instance = match saya_platform::SingleInstanceGuard::acquire() {
-        Ok(guard) => guard,
-        Err(err) => {
-            println!("[ошибка] {err}");
-            return 1;
+    // Remote mode talks to an already running sayad (which owns the lock);
+    // local mode takes the single-instance lock itself.
+    let _instance = if args.remote {
+        None
+    } else {
+        match saya_platform::SingleInstanceGuard::acquire() {
+            Ok(guard) => Some(guard),
+            Err(err) => {
+                println!("[ошибка] {err}");
+                return 1;
+            }
         }
     };
     let mode = settings.tor_mode;
@@ -406,10 +417,40 @@ fn run_connect(paths: &AppPaths, mut settings: Settings, args: &ConnectArgs) -> 
 
     // The daemon owns the system proxy (only in `proxy` mode) and the TUN
     // guard; `--no-system-proxy` disables the WinINET part for this run.
-    settings.system_proxy = settings.system_proxy && is_supported() && !args.no_system_proxy;
-    // CLI scripts keep the reference behaviour: no automatic Tor reconnect.
-    let daemon = SayaDaemon::with_platform_proxy_opts(paths.clone(), settings.clone(), false);
+    let use_system_proxy = settings.system_proxy && is_supported() && !args.no_system_proxy;
+    settings.system_proxy = use_system_proxy;
+    let daemon = if args.remote {
+        let client = match DaemonClient::remote() {
+            Ok(client) => client,
+            Err(err) => {
+                println!("[ошибка] {err}");
+                return 1;
+            }
+        };
+        let mut remote_settings = client.settings();
+        if let Some(tor_mode) = args.tor_mode {
+            remote_settings.tor_mode = tor_mode;
+        }
+        if let Some(work_mode) = args.work_mode {
+            remote_settings.work_mode = work_mode;
+        }
+        remote_settings.system_proxy = use_system_proxy;
+        remote_settings.sanitize();
+        if let Err(err) = client.update_settings(remote_settings) {
+            println!("[ошибка] Не удалось применить настройки на sayad: {err}");
+            return 1;
+        }
+        client
+    } else {
+        // CLI scripts keep the reference behaviour: no automatic Tor reconnect.
+        DaemonClient::local(paths.clone(), settings.clone(), false)
+    };
     let rx = daemon.subscribe();
+    let connect_mode = if args.remote {
+        daemon.settings().tor_mode
+    } else {
+        mode
+    };
 
     let interrupted = Arc::new(AtomicBool::new(false));
     {
@@ -418,9 +459,14 @@ fn run_connect(paths: &AppPaths, mut settings: Settings, args: &ConnectArgs) -> 
     }
 
     println!(
-        "{APP_NAME} {APP_VERSION}: подключаюсь (режим Tor {}, работа {})…",
-        mode.as_str(),
-        settings.work_mode.as_str()
+        "{APP_NAME} {APP_VERSION}: подключаюсь (режим Tor {}, работа {}{})…",
+        connect_mode.as_str(),
+        daemon.settings().work_mode.as_str(),
+        if args.remote {
+            ", через sayad"
+        } else {
+            ""
+        }
     );
 
     let mut ctx = ConnectCtx {
@@ -434,7 +480,7 @@ fn run_connect(paths: &AppPaths, mut settings: Settings, args: &ConnectArgs) -> 
 
     let start = Instant::now();
     let timeout = effective_timeout(args.timeout);
-    daemon.connect(Some(mode));
+    daemon.connect(Some(connect_mode));
 
     let mut interrupted_flag = false;
     loop {
@@ -1117,6 +1163,36 @@ fn run_wireguard(paths: &AppPaths, args: WireguardArgs) -> i32 {
     0
 }
 
+fn run_daemon_status() -> i32 {
+    match DaemonClient::remote() {
+        Ok(client) => {
+            let settings = client.settings();
+            println!(
+                "sayad: состояние {}, режим работы {}, Tor {}, системный прокси: {}",
+                client.state().as_str(),
+                settings.work_mode.as_str(),
+                settings.tor_mode.as_str(),
+                if settings.system_proxy {
+                    "включён в настройках"
+                } else {
+                    "выключен"
+                }
+            );
+            if let Some(ports) = client.ports() {
+                println!(
+                    "  SOCKS5 127.0.0.1:{}   HTTP 127.0.0.1:{}   Control 127.0.0.1:{}",
+                    ports.socks, ports.http, ports.control
+                );
+            }
+            0
+        }
+        Err(err) => {
+            println!("[ошибка] {err}");
+            1
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let paths = AppPaths::from_env();
@@ -1132,6 +1208,7 @@ fn main() -> ExitCode {
         Commands::Apps(args) => run_apps(&paths, args),
         Commands::Shadowsocks(args) => run_shadowsocks(&paths, args),
         Commands::Wireguard(args) => run_wireguard(&paths, args),
+        Commands::DaemonStatus => run_daemon_status(),
     };
     ExitCode::from(code as u8)
 }

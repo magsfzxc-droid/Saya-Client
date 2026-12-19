@@ -1188,6 +1188,7 @@ version = "0.1.0"
 dependencies = [
  "saya-core",
  "saya-inbounds",
+ "saya-ipc",
  "saya-net",
  "saya-platform",
  "saya-tor",

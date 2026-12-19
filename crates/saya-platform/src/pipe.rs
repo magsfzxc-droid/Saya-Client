@@ -194,9 +194,11 @@ mod tests {
             move || {
                 let mut conn = bind(&name).unwrap();
                 assert!(verify_client_same_session(&conn).unwrap());
+                let mut writer = conn.try_clone().unwrap();
                 let mut buf = [0u8; 4];
                 conn.read_exact(&mut buf).unwrap();
-                conn.write_all(&buf).unwrap();
+                writer.write_all(&buf).unwrap();
+                writer.flush().unwrap();
             }
         });
         // Retry briefly until the server instance is created.
@@ -211,7 +213,9 @@ mod tests {
             }
         }
         let mut client = client.expect("client connect");
-        client.write_all(b"ping").unwrap();
+        let mut client_writer = client.try_clone().unwrap();
+        client_writer.write_all(b"ping").unwrap();
+        client_writer.flush().unwrap();
         let mut reply = [0u8; 4];
         client.read_exact(&mut reply).unwrap();
         assert_eq!(&reply, b"ping");
