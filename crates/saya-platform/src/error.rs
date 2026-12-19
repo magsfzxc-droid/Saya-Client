@@ -14,4 +14,7 @@ pub enum PlatformError {
     /// Feature is unavailable on the current platform.
     #[error("unsupported platform: {0}")]
     Unsupported(String),
+    /// Any other platform operation failure.
+    #[error("{0}")]
+    Other(String),
 }

@@ -141,6 +141,9 @@ signed DLL** распространяются по отдельной более
 - [ ] `saya-platform` (Windows): загрузка Wintun, создание адаптера `Saya`, настройка IPv4/DNS, маршруты
       `0.0.0.0/1` + `128.0.0.0/1` через TUN, блокировка IPv6 (маршруты в TUN + отбрасывание или отключение на
       адаптере), снимок исходного состояния `state\tun_backup.json`, guard-восстановление при любом выходе.
+      Начато: `crates/saya-platform/src/tun.rs` — модель `TunBackup`, трейт `RouteBackend`, guard
+      `apply_tun`/`restore_tun` с откатом, атомарный `state\tun_backup.json`, `recover_stale_tunnel`,
+      `CommandRouteBackend` (`route`/`netsh`); 7 unit-тестов. Осталось: Wintun-адаптер и блокировка IPv6.
 - [ ] `saya-tunnel`: userspace TCP/IP-стек (`smoltcp`), виртуальный интерфейс, MTU и MSS-clamp, flow table,
       таймауты, backpressure, ограничение соединений.
       Начато: `crates/saya-tunnel/src/{fakeip,dns,flow,packet}.rs` — fake-IP пул `198.18.0.0/15` с LRU/TTL,
@@ -156,6 +159,7 @@ signed DLL** распространяются по отдельной более
       зафиксировать поведение); QUIC не поддерживается, браузеры откатываются на TCP.
 - [ ] ICMP echo: не поддерживается (документировать).
 - [ ] Восстановление после аварийного завершения: при старте проверять `tun_backup.json` и чистить маршруты/DNS.
+      Начато: `saya_platform::recover_stale_tunnel` + `load_backup`/`clear_backup` (`crates/saya-platform/src/tun.rs`).
 
 **Критерий приёмки:** при включённом `tun` браузер и обычные приложения выходят в интернет через Tor без
 ручной настройки прокси; `dnsleaktest`/`browserleaks` не показывают DNS провайдера и IPv6-утечек; остановка TUI
