@@ -15,7 +15,7 @@ pub fn parse_resolv_conf(text: &str) -> Vec<String> {
             continue;
         }
         if let Some(rest) = line.strip_prefix("nameserver") {
-            let value = rest.trim().split_whitespace().next().unwrap_or("");
+            let value = rest.split_whitespace().next().unwrap_or("");
             if value.parse::<std::net::IpAddr>().is_ok() {
                 servers.push(value.to_owned());
             }
