@@ -10,3 +10,11 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+saya-core = { path = "../saya-core" }
+saya-net = { path = "../saya-net" }
+saya-platform = { path = "../saya-platform" }
+saya-tor = { path = "../saya-tor" }
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

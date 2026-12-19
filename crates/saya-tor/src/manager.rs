@@ -387,6 +387,18 @@ impl TorManager {
             .clone()
     }
 
+    /// Replace the settings snapshot used by subsequent connections.
+    ///
+    /// The value is expected to be sanitized; the manager does not persist it.
+    pub fn update_settings(&self, settings: Settings) {
+        let mut guard = self
+            .inner
+            .settings
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        *guard = settings;
+    }
+
     /// Start connecting; returns `false` when a connect/disconnect is already
     /// in progress.
     pub fn connect(&self, mode: Option<TorMode>) -> bool {
