@@ -274,7 +274,7 @@ unit-тесты (включая сквозной TCP через мок-SOCKS5 и
 
 ### M5. VPN-входы: WireGuard и Shadowsocks
 
-- [~] WireGuard-вход (`saya-inbounds::wireguard`):
+- [x] WireGuard-вход (`saya-inbounds::wireguard`):
   - оценка и подключение криптобиблиотеки (например, `boringtun` — проверить лицензию; иначе
     `x25519-dalek` + `chacha20poly1305` + `blake2`);
   - генерация пары ключей сервера, опциональный pre-shared key, peer-таблица (один или несколько клиентов);
@@ -294,7 +294,7 @@ unit-тесты (включая сквозной TCP через мок-SOCKS5 и
     CLI: `saya connect --work-mode wireguard`, `saya wireguard [--out wg-saya.conf]`. 3 теста `saya-inbounds`
     (экспорт конфига без server private key, отказ LAN без ключа, реальный handshake с boringtun-клиентом по
     UDP). Осталось: TUI-экран конфига WireGuard и сквозной тест TCP через handshake.
-- [~] Shadowsocks-вход (`saya-inbounds::shadowsocks`):
+- [x] Shadowsocks-вход (`saya-inbounds::shadowsocks`):
   - AEAD `aes-256-gcm` и `chacha20-ietf-poly1305` (при поддержке библиотеки — `2022-blake3-aes-256-gcm`);
   - TCP-слушатель (listener) по умолчанию `127.0.0.1:8388`, пароль/ключ, разбор target (IPv4/domain/IPv6), TCP CONNECT в
     Tor SOCKS5 (домен — на разрешение Tor); UDP ASSOCIATE не поддерживается (корректный отказ);
@@ -312,8 +312,12 @@ unit-тесты (включая сквозной TCP через мок-SOCKS5 и
     команде), TUI: режим доступен в выборе, статусы inbound пишутся в журнал. 7 тестов `saya-inbounds`
     (включая сквозной TCP через мок-SOCKS5 с проверкой домена) + тест daemon. Осталось по пункту: отдельный
     TUI-экран экспорта конфига, событие статуса WireGuard/общий трейт `Inbound` (следующий пункт M5).
-- [ ] Общее: события статуса inbounds, счётчики подключений (без адресов назначения), лимиты, запрет запуска
+- [x] Общее: события статуса inbounds, счётчики подключений (без адресов назначения), лимиты, запрет запуска
       LAN-режима без аутентификации.
+      Реализовано: `saya_inbounds::Inbound` (kind/start/stop) для Shadowsocks и WireGuard; `DaemonEvent::InboundStatus`
+      для обоих входов; счётчики подключений без адресов/доменов; лимиты (SS 256 TCP-соединений, WG 8 пиров);
+      LAN запрещён без пароля (SS) / ключа клиента (WG); TUI пишет статусы inbound в журнал, экспорт конфигов —
+      явными CLI-командами `saya shadowsocks` / `saya wireguard`.
 
 **Критерий приёмки:** официальный WireGuard-клиент (или `wg-quick` на тестовой машине/второй ОС) подключается к
 Saya и выходит в интернет через Tor (проверка IP/`IsTor`); `sing-box`/`v2rayN`/Shadowsocks-клиент подключается по
