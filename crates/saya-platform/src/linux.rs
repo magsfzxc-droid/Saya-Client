@@ -5,6 +5,9 @@
 pub const LINUX_TUN_DEVICE: &str = "/dev/net/tun";
 /// Default Linux TUN interface name.
 pub const LINUX_TUN_NAME: &str = "saya0";
+/// Linux resolver configuration file (raw fallback when systemd-resolved is
+/// not in use).
+pub const RESOLV_CONF_PATH: &str = "/etc/resolv.conf";
 
 /// Parse `nameserver` lines from `/etc/resolv.conf` content.
 pub fn parse_resolv_conf(text: &str) -> Vec<String> {
@@ -18,6 +21,27 @@ pub fn parse_resolv_conf(text: &str) -> Vec<String> {
             let value = rest.split_whitespace().next().unwrap_or("");
             if value.parse::<std::net::IpAddr>().is_ok() {
                 servers.push(value.to_owned());
+            }
+        }
+    }
+    servers
+}
+
+/// Parse DNS servers for `iface` from `resolvectl dns <iface>` output.
+///
+/// Example line: `Link 9 (saya0): 10.66.0.53 2606:4700:4700::1111`. Lines for
+/// other links and tokens that are not IP addresses are ignored; a link with
+/// no servers yields an empty list.
+pub fn parse_resolvectl_dns(text: &str, iface: &str) -> Vec<String> {
+    let marker = format!("({iface}):");
+    let mut servers = Vec::new();
+    for line in text.lines() {
+        let Some((_, rest)) = line.split_once(&marker) else {
+            continue;
+        };
+        for token in rest.split_whitespace() {
+            if token.parse::<std::net::IpAddr>().is_ok() {
+                servers.push(token.to_owned());
             }
         }
     }
@@ -338,8 +362,8 @@ mod linux_impl {
     #[derive(Debug, Default, Clone, Copy)]
     pub struct LinuxRouteBackend;
 
-    fn run(args: &[String]) -> Result<(), PlatformError> {
-        let output = std::process::Command::new("ip")
+    fn run_tool(program: &str, args: &[String]) -> Result<(), PlatformError> {
+        let output = std::process::Command::new(program)
             .args(args)
             .output()
             .map_err(PlatformError::Io)?;
@@ -347,11 +371,63 @@ mod linux_impl {
             Ok(())
         } else {
             Err(PlatformError::Other(format!(
-                "ip {} failed: {}",
+                "{program} {} failed: {}",
                 args.join(" "),
                 String::from_utf8_lossy(&output.stderr).trim()
             )))
         }
+    }
+
+    fn capture_tool(program: &str, args: &[String]) -> Result<String, PlatformError> {
+        let output = std::process::Command::new(program)
+            .args(args)
+            .output()
+            .map_err(PlatformError::Io)?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        } else {
+            Err(PlatformError::Other(format!(
+                "{program} {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr).trim()
+            )))
+        }
+    }
+
+    fn run(args: &[String]) -> Result<(), PlatformError> {
+        run_tool("ip", args)
+    }
+
+    /// Whether `systemd-resolved` is reachable through `resolvectl`.
+    ///
+    /// When it is, DNS is configured per link with `resolvectl` (so the
+    /// `/etc/resolv.conf` symlink into `/run/systemd/resolve/` is left alone);
+    /// otherwise the backend falls back to editing `/etc/resolv.conf` directly.
+    fn resolvectl_available() -> bool {
+        std::process::Command::new("resolvectl")
+            .arg("status")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+
+    /// Configure DNS on a link via `systemd-resolved`.
+    fn set_resolved_dns(adapter: &str, servers: &[String]) -> Result<(), PlatformError> {
+        if servers.is_empty() {
+            // `revert` clears DNS servers, routing domains and default-route
+            // for the link, returning it to its defaults.
+            return run_tool("resolvectl", &["revert".into(), adapter.into()]);
+        }
+        let mut dns_args = vec!["dns".to_owned(), adapter.to_owned()];
+        dns_args.extend(servers.iter().cloned());
+        run_tool("resolvectl", &dns_args)?;
+        // Route every domain to this link so queries actually use the servers.
+        run_tool(
+            "resolvectl",
+            &["domain".into(), adapter.into(), "~.".into()],
+        )
     }
 
     /// Configure a Linux TUN interface: assign the IPv4 address, set the MTU
@@ -437,17 +513,40 @@ mod linux_impl {
             }
         }
 
-        fn snapshot_dns(&self, _adapter: &str) -> Result<Vec<String>, PlatformError> {
-            let text = std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
+        fn snapshot_dns(&self, adapter: &str) -> Result<Vec<String>, PlatformError> {
+            if resolvectl_available() {
+                let output = capture_tool("resolvectl", &["dns".into(), adapter.into()])?;
+                return Ok(crate::linux::parse_resolvectl_dns(&output, adapter));
+            }
+            let text = std::fs::read_to_string(crate::linux::RESOLV_CONF_PATH).unwrap_or_default();
             Ok(crate::linux::parse_resolv_conf(&text))
         }
 
-        fn set_dns(&self, _adapter: &str, servers: &[String]) -> Result<(), PlatformError> {
+        fn set_dns(&self, adapter: &str, servers: &[String]) -> Result<(), PlatformError> {
+            if resolvectl_available() {
+                return set_resolved_dns(adapter, servers);
+            }
             std::fs::write(
-                "/etc/resolv.conf",
+                crate::linux::RESOLV_CONF_PATH,
                 crate::linux::render_resolv_conf(servers),
             )
             .map_err(PlatformError::Io)
+        }
+
+        fn snapshot_dns_raw(&self, _adapter: &str) -> Option<String> {
+            // With systemd-resolved the per-link state is restored via
+            // `resolvectl revert`, not by rewriting a file.
+            if resolvectl_available() {
+                return None;
+            }
+            std::fs::read_to_string(crate::linux::RESOLV_CONF_PATH).ok()
+        }
+
+        fn restore_dns_raw(&self, adapter: &str, raw: &str) -> Result<(), PlatformError> {
+            if resolvectl_available() {
+                return set_resolved_dns(adapter, &[]);
+            }
+            std::fs::write(crate::linux::RESOLV_CONF_PATH, raw).map_err(PlatformError::Io)
         }
     }
 }
@@ -467,6 +566,29 @@ mod tests {
         assert_eq!(parsed, vec!["192.168.1.1", "2606:4700:4700::1111"]);
         let rendered = render_resolv_conf(&parsed);
         assert_eq!(parse_resolv_conf(&rendered), parsed);
+    }
+
+    #[test]
+    fn resolvectl_dns_output_parser_selects_the_link() {
+        let sample = "Link 2 (eth0): 192.168.1.1 192.168.1.2\n\
+Link 9 (saya0): 10.66.0.53 2606:4700:4700::1111\n";
+        assert_eq!(
+            parse_resolvectl_dns(sample, "saya0"),
+            vec!["10.66.0.53", "2606:4700:4700::1111"]
+        );
+        assert_eq!(
+            parse_resolvectl_dns(sample, "eth0"),
+            vec!["192.168.1.1", "192.168.1.2"]
+        );
+        // An empty link (fresh TUN interface) has no servers.
+        assert!(parse_resolvectl_dns("Link 9 (saya0):\n", "saya0").is_empty());
+        // `saya0` must not match `saya0extra`, and garbage tokens are skipped.
+        assert!(parse_resolvectl_dns("Link 9 (saya0extra): 1.1.1.1\n", "saya0").is_empty());
+        assert_eq!(
+            parse_resolvectl_dns("Link 9 (saya0): bogus 1.1.1.1\n", "saya0"),
+            vec!["1.1.1.1"]
+        );
+        assert!(parse_resolvectl_dns("", "saya0").is_empty());
     }
 
     #[test]

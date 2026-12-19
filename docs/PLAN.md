@@ -384,9 +384,12 @@ Shadowsocks и также выходит через Tor; TCP-сайты откр
       интерфейса в `gateway`; daemon `PlatformTunnel` на Linux открывает `LinuxTun::open(LINUX_TUN_NAME)`,
       настраивает адрес/MTU (`TUN_IPV4_ADDRESS/24`, `TUN_MTU`) до `TunGuard::apply` с адаптером `saya0`.
       Процессы: `/proc`-обнаружение `tor`/`lyrebird` (`list_tor_processes`), `terminate_process` (SIGTERM) и
-      `kill_process_tree` (SIGKILL, потомки через `/proc/<pid>/stat` раньше родителя).
-      Осталось: корректная работа с `systemd-resolved`/`resolv.conf`-симлинком (сейчас прямая запись),
-      netlink/`rtnetlink` вместо CLI `ip`, системный прокси (GSettings/env), ручная проверка на Linux.
+      `kill_process_tree` (SIGKILL, потомки через `/proc/<pid>/stat` раньше родителя). DNS: если `resolvectl status`
+      успешен (`systemd-resolved`), серверы ставятся per-link (`resolvectl dns saya0 …` + `domain saya0 ~.`,
+      сброс — `resolvectl revert`), симлинк `/etc/resolv.conf` не трогается; иначе — прямая запись
+      `/etc/resolv.conf`, при этом `TunBackup.original_dns_raw` сохраняет исходный файл целиком (search/options/
+      комментарии) и восстанавливает его дословно (`snapshot_dns_raw`/`restore_dns_raw`, обратная совместимость
+      JSON). Осталось: netlink/`rtnetlink` вместо CLI `ip`, системный прокси (GSettings/env), ручная проверка на Linux.
 - [ ] `saya-daemon` как systemd-сервис (или пользовательский процесс с `CAP_NET_ADMIN`/polkit), IPC через
       Unix-сокет с правами пользователя.
       Начато: транспорт `saya-platform/src/pipe.rs` (`IpcConnection`) — на Unix это Unix-domain сокет в

@@ -58,6 +58,11 @@ pub struct TunBackup {
     /// DNS servers in use before the tunnel started.
     #[serde(default)]
     pub original_dns: Vec<String>,
+    /// Verbatim DNS configuration captured by the backend (for example the
+    /// full `/etc/resolv.conf` text on Linux), restored in preference to
+    /// `original_dns` so search domains, options and comments survive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_dns_raw: Option<String>,
     /// Routes added by the tunnel (to be deleted on restore).
     #[serde(default)]
     pub added_routes: Vec<RouteEntry>,
@@ -121,6 +126,16 @@ pub trait RouteBackend {
     fn snapshot_dns(&self, adapter: &str) -> Result<Vec<String>, PlatformError>;
     /// Replace the DNS servers of an adapter (empty resets to automatic).
     fn set_dns(&self, adapter: &str, servers: &[String]) -> Result<(), PlatformError>;
+    /// Capture the verbatim DNS configuration to restore later (for example
+    /// the full `/etc/resolv.conf` text on Linux). Backends that only manage
+    /// per-interface DNS servers return `None`.
+    fn snapshot_dns_raw(&self, _adapter: &str) -> Option<String> {
+        None
+    }
+    /// Restore verbatim DNS configuration captured by [`Self::snapshot_dns_raw`].
+    fn restore_dns_raw(&self, _adapter: &str, _raw: &str) -> Result<(), PlatformError> {
+        Ok(())
+    }
 }
 
 fn now_unix() -> f64 {
@@ -141,6 +156,7 @@ pub fn apply_tun<B: RouteBackend>(
     dns: &[String],
 ) -> Result<TunBackup, PlatformError> {
     let original_dns = backend.snapshot_dns(adapter)?;
+    let original_dns_raw = backend.snapshot_dns_raw(adapter);
 
     let mut added: Vec<RouteEntry> = Vec::new();
     for route in routes {
@@ -162,17 +178,24 @@ pub fn apply_tun<B: RouteBackend>(
     Ok(TunBackup {
         adapter: adapter.to_owned(),
         original_dns,
+        original_dns_raw,
         added_routes: added,
         applied_at_unix: Some(now_unix()),
     })
 }
 
 /// Restore the network from a backup: remove added routes and reset DNS.
+///
+/// When the backup carries verbatim DNS configuration (`original_dns_raw`) it
+/// is restored as-is; otherwise the DNS servers are reset via [`RouteBackend::set_dns`].
 pub fn restore_tun<B: RouteBackend>(backend: &B, backup: &TunBackup) -> Result<(), PlatformError> {
     for route in &backup.added_routes {
         let _ = backend.delete_route(route);
     }
-    backend.set_dns(&backup.adapter, &backup.original_dns)
+    match &backup.original_dns_raw {
+        Some(raw) => backend.restore_dns_raw(&backup.adapter, raw),
+        None => backend.set_dns(&backup.adapter, &backup.original_dns),
+    }
 }
 
 /// Atomically write a backup to `path`.
@@ -396,6 +419,12 @@ impl RouteBackend for CommandRouteBackend {
     fn set_dns(&self, adapter: &str, servers: &[String]) -> Result<(), PlatformError> {
         crate::linux::LinuxRouteBackend.set_dns(adapter, servers)
     }
+    fn snapshot_dns_raw(&self, adapter: &str) -> Option<String> {
+        crate::linux::LinuxRouteBackend.snapshot_dns_raw(adapter)
+    }
+    fn restore_dns_raw(&self, adapter: &str, raw: &str) -> Result<(), PlatformError> {
+        crate::linux::LinuxRouteBackend.restore_dns_raw(adapter, raw)
+    }
 }
 
 /// Non-Windows/Linux stub: route/DNS manipulation is not implemented yet.
@@ -477,6 +506,7 @@ mod tests {
     struct MockBackend {
         routes: Mutex<Vec<RouteEntry>>,
         dns: Mutex<Vec<String>>,
+        dns_raw: Mutex<Option<String>>,
         fail_add: Option<String>,
     }
 
@@ -497,6 +527,14 @@ mod tests {
         }
         fn set_dns(&self, _adapter: &str, servers: &[String]) -> Result<(), PlatformError> {
             *self.dns.lock().unwrap() = servers.to_vec();
+            *self.dns_raw.lock().unwrap() = None;
+            Ok(())
+        }
+        fn snapshot_dns_raw(&self, _adapter: &str) -> Option<String> {
+            self.dns_raw.lock().unwrap().clone()
+        }
+        fn restore_dns_raw(&self, _adapter: &str, raw: &str) -> Result<(), PlatformError> {
+            *self.dns_raw.lock().unwrap() = Some(raw.to_owned());
             Ok(())
         }
     }
@@ -513,6 +551,12 @@ mod tests {
         }
         fn set_dns(&self, adapter: &str, servers: &[String]) -> Result<(), PlatformError> {
             (**self).set_dns(adapter, servers)
+        }
+        fn snapshot_dns_raw(&self, adapter: &str) -> Option<String> {
+            (**self).snapshot_dns_raw(adapter)
+        }
+        fn restore_dns_raw(&self, adapter: &str, raw: &str) -> Result<(), PlatformError> {
+            (**self).restore_dns_raw(adapter, raw)
         }
     }
 
@@ -580,6 +624,7 @@ mod tests {
         let backup = TunBackup {
             adapter: TUN_ADAPTER_NAME.into(),
             original_dns: vec!["1.1.1.1".into()],
+            original_dns_raw: None,
             added_routes: routes(),
             applied_at_unix: Some(1.0),
         };
@@ -601,6 +646,7 @@ mod tests {
         let backup = TunBackup {
             adapter: TUN_ADAPTER_NAME.into(),
             original_dns: vec!["9.9.9.9".into()],
+            original_dns_raw: None,
             added_routes: routes(),
             applied_at_unix: Some(1.0),
         };
@@ -621,8 +667,46 @@ mod tests {
         std::fs::write(&path, "\u{feff}{\"adapter\":\"Saya\"}").unwrap();
         let loaded = load_backup(&path).unwrap();
         assert_eq!(loaded.adapter, "Saya");
+        assert_eq!(loaded.original_dns_raw, None);
         std::fs::write(&path, "not json").unwrap();
         assert!(load_backup(&path).is_none());
+    }
+
+    #[test]
+    fn raw_dns_snapshot_is_saved_and_restored_verbatim() {
+        let raw = "# original\nsearch lan example\noptions edns0\nnameserver 8.8.8.8\n";
+        let backend = MockBackend {
+            dns: Mutex::new(vec!["8.8.8.8".to_owned()]),
+            dns_raw: Mutex::new(Some(raw.to_owned())),
+            ..MockBackend::default()
+        };
+        let backup = apply_tun(&backend, "saya0", &routes(), &[TUN_DNS_ADDRESS.into()]).unwrap();
+        assert_eq!(backup.original_dns_raw.as_deref(), Some(raw));
+        assert_eq!(backend.dns_raw.lock().unwrap().as_deref(), None);
+        assert_eq!(backend.dns.lock().unwrap().as_slice(), [TUN_DNS_ADDRESS]);
+
+        restore_tun(&backend, &backup).unwrap();
+        assert_eq!(backend.dns_raw.lock().unwrap().as_deref(), Some(raw));
+        // The raw path is used instead of set_dns, so parsed servers are untouched.
+        assert_eq!(backend.dns.lock().unwrap().as_slice(), [TUN_DNS_ADDRESS]);
+        assert!(backend.routes.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn raw_dns_is_only_serialized_when_present() {
+        let with_raw = TunBackup {
+            adapter: "saya0".into(),
+            original_dns_raw: Some("nameserver 1.1.1.1\n".into()),
+            ..TunBackup::default()
+        };
+        let json = serde_json::to_string(&with_raw).unwrap();
+        assert!(json.contains("original_dns_raw"));
+        let without_raw = TunBackup {
+            adapter: "Saya".into(),
+            ..TunBackup::default()
+        };
+        let json = serde_json::to_string(&without_raw).unwrap();
+        assert!(!json.contains("original_dns_raw"));
     }
 
     #[test]
