@@ -143,6 +143,10 @@ signed DLL** распространяются по отдельной более
       адаптере), снимок исходного состояния `state\tun_backup.json`, guard-восстановление при любом выходе.
 - [ ] `saya-tunnel`: userspace TCP/IP-стек (`smoltcp`), виртуальный интерфейс, MTU и MSS-clamp, flow table,
       таймауты, backpressure, ограничение соединений.
+      Начато: `crates/saya-tunnel/src/{fakeip,dns,flow,packet}.rs` — fake-IP пул `198.18.0.0/15` с LRU/TTL,
+      DNS-кодек (A → fake-IP, AAAA → пустой `NOERROR`, прочие → `NOTIMP`), flow table (лимит, таймауты TCP/UDP),
+      MSS-clamp и парсер IPv4 (отброс фрагментов/битых длин); 26 unit-тестов. Осталось: `smoltcp`-стек,
+      виртуальный интерфейс и TCP-релей.
 - [ ] TCP: приложение → TUN → стек → `CONNECT` в Tor SOCKS5 (с передачей домена для remote DNS); двусторонний
       relay с корректным полузакрытием.
 - [ ] DNS: встроенный перехватчик UDP/TCP 53 на виртуальном DNS-адресе; fake-IP пул `198.18.0.0/15`; таблица
