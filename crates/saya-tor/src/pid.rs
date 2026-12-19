@@ -133,11 +133,9 @@ pub fn clear_tor_pid(paths: &AppPaths, pid: Option<u32>) {
 /// and all characters lowercased. On other platforms only lexical
 /// normalization is performed.
 pub fn norm_win_path(value: &Path) -> String {
-    let mut text = absolute_lexical(value).to_string_lossy().into_owned();
+    let text = absolute_lexical(value).to_string_lossy().into_owned();
     #[cfg(windows)]
-    {
-        text = text.replace('/', "\\").to_lowercase();
-    }
+    let text = text.replace('/', "\\").to_lowercase();
     text
 }
 

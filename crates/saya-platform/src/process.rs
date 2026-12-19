@@ -140,6 +140,7 @@ pub fn list_tor_processes() -> Vec<TorProcess> {
     Vec::new()
 }
 
+#[cfg(windows)]
 fn utf16_to_string(units: &[u16]) -> String {
     let end = units.iter().position(|&c| c == 0).unwrap_or(units.len());
     String::from_utf16_lossy(&units[..end])

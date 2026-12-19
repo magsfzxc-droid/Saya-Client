@@ -130,7 +130,10 @@
 - Прототип: TUN/системный прокси требуют запуска от администратора; перед повышением прав показывать, какие
   действия будут выполнены. Режимы `proxy`, `wireguard`, `shadowsocks` работают без администратора.
 - Целевая схема (M6): привилегированный `sayad` (Windows service/helper) и непривилегированный TUI/CLI.
-- IPC только локальный: named pipe `\\.\pipe\saya-daemon` с DACL «текущий пользователь + SYSTEM/Administrators»;
+- IPC только локальный: на Windows — named pipe `\\.\pipe\saya-daemon` с DACL «текущий пользователь +
+  SYSTEM/Administrators»; на Unix — Unix-domain сокет `saya-daemon.sock` (каталог `0700`, сокет `0600`) в
+  `$SAYA_SOCKET_DIR` / `$XDG_RUNTIME_DIR/saya` / `<tmp>/saya-<uid>` с проверкой клиента через `SO_PEERCRED`
+  (тот же euid; для root-демона — только UID из `SAYA_ALLOW_UID`);
   `PIPE_REJECT_REMOTE_CLIENTS`; проверка, что клиент — интерактивный пользователь того же сеанса; никаких
   сетевых сокетов управления.
 - IPC-команды валидируются (типы, диапазоны портов, допустимые пути exe, длина строк); никаких запусков shell

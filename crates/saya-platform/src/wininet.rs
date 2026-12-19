@@ -31,7 +31,9 @@ pub const REG_EXPAND_SZ: u32 = 2;
 /// Registry 32-bit integer type.
 pub const REG_DWORD: u32 = 4;
 
+#[cfg(windows)]
 const INTERNET_OPTION_SETTINGS_CHANGED: u32 = 39;
+#[cfg(windows)]
 const INTERNET_OPTION_REFRESH: u32 = 37;
 
 /// A single registry value in JSON-friendly form.

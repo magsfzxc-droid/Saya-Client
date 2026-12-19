@@ -13,12 +13,12 @@ use saya_ipc::{
     read_frame, write_frame, Request, Response, IPC_PROTOCOL_VERSION, PIPE_EVENTS_NAME, PIPE_NAME,
 };
 use saya_net::TorPorts;
-use saya_platform::{pipe, pipe::NamedPipeConnection, PlatformError};
+use saya_platform::{pipe, pipe::IpcConnection, PlatformError};
 
 use crate::{DaemonError, SayaDaemon};
 
 struct RemoteInner {
-    conn: Mutex<NamedPipeConnection>,
+    conn: Mutex<IpcConnection>,
     call_lock: Mutex<()>,
     state: Mutex<DaemonState>,
     settings: Mutex<Settings>,
@@ -35,9 +35,10 @@ pub struct RemoteClient {
 impl RemoteClient {
     /// Connect, handshake, fetch status and start the event stream reader.
     pub fn open() -> Result<Self, PlatformError> {
+        let endpoint = pipe::describe(PIPE_NAME);
         let mut conn = pipe::connect(PIPE_NAME).map_err(|err| {
             PlatformError::Other(format!(
-                "не удалось подключиться к sayad ({PIPE_NAME}): {err}. Запустите sayad (scripts\\start-sayad.ps1)."
+                "не удалось подключиться к sayad ({endpoint}): {err}. Запустите sayad (systemctl --user start sayad или scripts/start-sayad.ps1)."
             ))
         })?;
         let hello = call_on(
@@ -223,7 +224,7 @@ impl RemoteClient {
     }
 }
 
-fn call_on(conn: &mut NamedPipeConnection, request: Request) -> Result<Response, PlatformError> {
+fn call_on(conn: &mut IpcConnection, request: Request) -> Result<Response, PlatformError> {
     write_frame(conn, &request)
         .map_err(|err| PlatformError::Other(format!("IPC write failed: {err}")))?;
     match read_frame::<_, Response>(conn)

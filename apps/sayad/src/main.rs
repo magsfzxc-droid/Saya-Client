@@ -13,7 +13,7 @@ use saya_daemon::SayaDaemon;
 use saya_ipc::{
     read_frame, write_frame, Request, Response, IPC_PROTOCOL_VERSION, PIPE_EVENTS_NAME, PIPE_NAME,
 };
-use saya_platform::{pipe, SingleInstanceGuard};
+use saya_platform::{pipe, pipe::IpcConnection, SingleInstanceGuard};
 
 fn main() -> io::Result<()> {
     let _instance = match SingleInstanceGuard::acquire() {
@@ -47,7 +47,7 @@ fn main() -> io::Result<()> {
         });
 
     let shutdown = Arc::new(AtomicBool::new(false));
-    eprintln!("sayad: listening on {PIPE_NAME}");
+    eprintln!("sayad: listening on {}", pipe::describe(PIPE_NAME));
     while !shutdown.load(Ordering::SeqCst) {
         let connection = match pipe::accept(PIPE_NAME) {
             Ok(conn) => conn,
@@ -104,7 +104,7 @@ fn spawn_event_pipe(clients: Arc<Mutex<Vec<Sender<Response>>>>) {
         });
 }
 
-fn handle_client(mut connection: pipe::NamedPipeConnection, daemon: Arc<SayaDaemon>) {
+fn handle_client(mut connection: IpcConnection, daemon: Arc<SayaDaemon>) {
     while let Ok(Some(request)) = read_frame::<_, Request>(&mut connection) {
         let exit = matches!(request, Request::Shutdown);
         let response = handle_request(&daemon, request);

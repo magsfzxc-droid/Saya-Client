@@ -373,12 +373,25 @@ Shadowsocks и также выходит через Tor; TCP-сайты откр
 - [~] `saya-platform` (Linux): TUN через `/dev/net/tun` (crate `tun` или прямой ioctl), маршруты/правила через
       netlink (`rtnetlink`), DNS через `resolv.conf`/`systemd-resolved` с резервной копией, системный прокси
       (GSettings/переменные окружения — по согласованию), PID-таблицы через `/proc/net/*` + `/proc/<pid>/fd`.
-  Начато: `saya-platform/src/linux.rs` — константы `/dev/net/tun`/`saya0`, чистые парсер/рендер `resolv.conf`
-  и парсер `/proc/net/tcp|udp` с выбором inode потока (2 теста, кроссплатформенные); полная интеграция
-  TUN/netlink/`resolv.conf`/systemd требует сборки и проверки на Linux (в Windows-среде не компилируется под
-  cfg(target_os = "linux")).
+      Сделано: `saya-platform/src/linux.rs` — `LinuxTun` (`TUNSETIFF`, `IFF_TUN|IFF_NO_PI`, `poll`/`read`/`write`),
+      `LinuxRouteBackend` (`ip route`, `ip -6 route`, `/etc/resolv.conf`), чистые парсеры/рендер `resolv.conf`,
+      `mask_to_prefix` и `/proc/net/tcp|udp` с выбором inode потока; `flow_pid.rs` — Linux-поиск PID по inode
+      через `/proc/<pid>/fd`; daemon подключает `PlatformTunnel` на Linux (`LinuxTun` + guard + `run_tunnel_with_options`).
+      Весь workspace проходит `cargo clippy --all-targets` и под цель `x86_64-unknown-linux-gnu` (кросс-проверка).
+      Осталось: поднять адрес/MTU интерфейса (`ip addr add`/`ip link set up`), маршруты `dev saya0` (сейчас
+      `via <gw>`, для TUN нужно `dev`), корректная работа с `systemd-resolved`/`resolv.conf`-симлинком (сейчас
+      прямая запись), netlink/`rtnetlink` вместо CLI `ip`, системный прокси (GSettings/env), ручная проверка на Linux.
 - [ ] `saya-daemon` как systemd-сервис (или пользовательский процесс с `CAP_NET_ADMIN`/polkit), IPC через
       Unix-сокет с правами пользователя.
+      Начато: транспорт `saya-platform/src/pipe.rs` (`IpcConnection`) — на Unix это Unix-domain сокет в
+      `$SAYA_SOCKET_DIR` → `$XDG_RUNTIME_DIR/saya` → `<tmp>/saya-<uid>`, каталог `0700`, сокет `0600`, stale-сокет
+      заменяется только если это socket, проверка клиента через `SO_PEERCRED` (тот же euid; для root-демона —
+      `SAYA_ALLOW_UID`), `sayad`/`RemoteClient` используют общий транспорт (`\\.\pipe\saya-daemon` на Windows,
+      `saya-daemon.sock`/`saya-daemon-events.sock` на Unix); 3 unit-теста Unix-транспорта (roundtrip+credential,
+      права, stale/regular file) идут в CI на Ubuntu. Также сделано: `flock`-блокировка
+      `single-instance.lock` в каталоге сокетов для `SingleInstanceGuard` на Unix (второй `sayad`/TUI получает
+      «другой экземпляр Saya уже запущен»). Осталось: systemd unit/user service, Linux-реализация process helpers
+      (`list_tor_processes`/`terminate_process`/`kill_process_tree`), документация запуска.
 - [ ] Пакетирование (deb/AppImage или статическая сборка), запуск TUI в Linux-терминале.
 - [ ] Проверка всех режимов M1–M5 на Linux; обновление документации.
 

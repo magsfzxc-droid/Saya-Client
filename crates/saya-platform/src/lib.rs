@@ -40,6 +40,8 @@ pub use wintun::{
     prefix_to_mask, wintun_dll_candidates, TunDevice, ENV_WINTUN_DLL, SESSION_CAPACITY,
 };
 
+#[cfg(target_os = "linux")]
+pub use linux::{LinuxRouteBackend, LinuxTun};
 pub use wininet::{
     backup_info, enable_system_proxy, enable_with, get_current, get_current_with, has_backup,
     is_supported, restore_stale_proxy, restore_stale_with, restore_system_proxy, restore_with,
