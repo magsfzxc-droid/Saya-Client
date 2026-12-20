@@ -12,6 +12,7 @@ members = [
     "apps/saya-cli",
     "apps/saya-tui",
     "apps/sayad",
+    "crates/saya-mobile",
 ]
 default-members = [
 

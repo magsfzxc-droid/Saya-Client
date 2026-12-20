@@ -1,5 +1,11 @@
 /target
 /dist
+/android/local.properties
+/android/.gradle/
+/android/build/
+/android/app/build/
+# Native libraries are rebuilt by scripts/build-android.* and packed into dist APK
+/android/app/src/main/jniLibs/
 **/*.rs.bk
 *.pdb
 *.ilk

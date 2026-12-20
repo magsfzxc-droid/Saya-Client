@@ -6,14 +6,16 @@
 
 > Статус: **Windows 10/11 x64 — M0–M6** (ядро Tor, `proxy`, `tun`, `tun-split`, `wireguard`, `shadowsocks`, TUI/CLI,
 > `sayad` + IPC, установщик); **Linux x86_64 — M7 в работе** (TUN `/dev/net/tun`, маршруты/DNS, GSettings-прокси,
-> Unix-сокет IPC, systemd unit, скрипты сборки/установки; см. раздел «Linux» ниже); **Android — M8** запланирован
-> ([`docs/ANDROID.md`](docs/ANDROID.md)). Ручная матрица TUN/tun-split на Windows с правами администратора — см.
-> [`docs/TESTING.md`](docs/TESTING.md) и примечания в [`docs/PLAN.md`](docs/PLAN.md). Архитектура — в
-> [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+> Unix-сокет IPC, systemd unit, скрипты сборки/установки; см. раздел «Linux» ниже); **Android — M8**: собран debug APK
+> (Kotlin/Compose `VpnService` + встроенный Arti 0.49, только прямой Tor без мостов). Ручная матрица TUN/tun-split на
+> Windows с правами администратора — см. [`docs/TESTING.md`](docs/TESTING.md); Android-ограничения и отклонение по Tor
+> (Arti вместо сборки `tor`/`lyrebird`, без мостов) — в [`docs/ANDROID.md`](docs/ANDROID.md) и примечаниях в
+> [`docs/PLAN.md`](docs/PLAN.md). Архитектура — в [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Возможности (целевые)
 
-- **Windows 10/11 x86_64** в первую очередь; после рабочего прототипа — Linux и Android.
+- **Windows 10/11 x86_64** в первую очередь; **Android 8.0+ (API 26+)** — встроенный Arti + `VpnService` (M8, без мостов);
+  Linux-часть развивается после Windows.
 - **Ядро Tor** как в «Воле»:
   - автоматическая загрузка официального Tor Expert Bundle с зеркал Tor Project и проверка SHA-256;
   - режимы подключения к Tor: `auto`, `snowflake`, `obfs4`, `direct`, `custom`;
@@ -70,6 +72,30 @@ cargo run -p saya-cli -- --help
 cargo run -p saya-cli -- doctor      # самопроверка окружения, портов, Wintun
 cargo run -p saya-tui                # терминальный интерфейс
 ```
+
+## Android (M8)
+
+Отдельное приложение в `android/` (Kotlin/Compose, красно-чёрная тема) + Rust-ядро `crates/saya-mobile`
+(`cdylib`/JNI). Внутри — встроенный **Arti 0.49** (Tor на Rust) и TUN-движок `saya-tunnel`; `VpnService`
+создаёт TUN: в режиме «Все приложения» собственные сокеты Saya исключаются через
+`addDisallowedApplication`, в режиме «Выбранные» используется только `addAllowedApplication` для
+отмеченных пакетов (смешивать эти списки Android запрещает). Готовый APK (debug-подпись):
+
+```text
+dist/android/saya-client-android-debug.apk
+```
+
+Сборка (нужны JDK 17+, Android SDK 35, NDK r27c, Gradle 8.9, Rust 1.92+ и таргеты `aarch64-linux-android`,
+`x86_64-linux-android`; `cargo-ndk` нужен только для Linux/macOS-скрипта):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-android.ps1  # Windows; JAVA_HOME/ANDROID_HOME/ANDROID_NDK_HOME/GRADLE_HOME
+bash scripts/build-android.sh                 # Linux/macOS (нужен cargo-ndk)
+```
+
+Ограничения M8: только прямой Tor (без мостов/`lyrebird`); IPv6, UDP кроме DNS и ICMP отбрасываются (fail-closed);
+из inbounds на Android портирован только `proxy` (loopback SOCKS5); запуск на реальном устройстве/эмуляторе
+не проверялся в среде сборки. Подробно — [`docs/ANDROID.md`](docs/ANDROID.md).
 
 ## Команды CLI (реализовано)
 

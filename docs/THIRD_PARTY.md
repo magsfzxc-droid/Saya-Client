@@ -26,17 +26,38 @@ Saya Client распространяется по MIT. Ниже — компон
 - Загрузка только динамическая (`LoadLibraryEx`/`GetProcAddress`) через API из `wintun.h`.
 - Wintun™ — торговая марка Jason A. Donenfeld.
 
+## Arti (Tor на Android, M8)
+
+- Правообладатель: The Tor Project, Inc. и участники проекта Arti.
+- Лицензии: MIT и Apache-2.0 (крейты `arti-client` 0.49, `tor-*`, `tor-rtcompat` и транзитивные зависимости);
+  `ring`/`rustls`/`webpki` — ISC/MIT/Apache-2.0/BSD-style (см. `Cargo.lock`).
+- Поставка: статически слинкован в `libsaya_mobile.so` внутри Android APK
+  (`dist/android/saya-client-android-debug.apk`); исходники — crates.io / Tor Project GitLab.
+- Ограничение M8: используется только прямой Tor; плагины транспортов (`lyrebird`, obfs4/snowflake/webtunnel)
+  в APK не входят. Saya Client не является официальным продуктом Tor Project.
+
+## Android-компоненты (M8)
+
+- Kotlin/Compose приложение: `androidx.activity`, `androidx.compose` (BOM 2024.10.01), `androidx.core`,
+  `androidx.lifecycle` — Apache-2.0; Kotlin — Apache-2.0; Android Gradle Plugin — Apache-2.0; Gradle — Apache-2.0.
+- JNI-мост: крейт `jni` 0.21 — MIT/Apache-2.0; `libc` — MIT/Apache-2.0.
+- Сборка APK использует Android SDK/NDK (Apache-2.0 / BSD-style) и JDK (GPLv2 с Classpath Exception);
+  в репозиторий не коммитятся.
+
 ## Rust-зависимости
 
 Политика: MIT, Apache-2.0, BSD-2/3-Clause, ISC, Zlib, MPL-2.0 (с сохранением исходников MPL-файлов),
-Unicode-3.0 (crate `unicode-ident`) и CDLA-Permissive-2.0 (корневой сертификат в `webpki-roots`; данные, не код).
+Unicode-3.0 (crate `unicode-ident`), CC0-1.0 (публичное достояние; crate `notify` в зависимостях Arti) и
+CDLA-Permissive-2.0 (корневой сертификат в `webpki-roots`; данные, не код).
 GPL/LGPL — только после отдельного решения, зафиксированного в `docs/PLAN.md` и `docs/SECURITY.md`.
 
 Используемые и планируемые компоненты (лицензии проверяются перед добавлением в `Cargo.toml`):
 
 | Компонент | Назначение | Лицензия | Статус |
 |---|---|---|---|
-| `tokio` | async runtime | MIT | кандидат |
+| `tokio` | async runtime (SOCKS5/Arti на Android, загрузки) | MIT | используется |
+| `arti-client` 0.49 (`tokio`, `rustls`, `compression`) | встроенный Tor-клиент Android-ядра | MIT/Apache-2.0 | используется (M8) |
+| `jni` 0.21, `libc` 0.2 | JNI-мост и TUN-fd (`poll`/`read`/`write`) | MIT/Apache-2.0 | используется (M8) |
 | `serde`/`serde_json` | настройки и IPC | MIT/Apache-2.0 | используется |
 | `rustls`/`webpki-roots` | TLS для загрузки Tor Bundle и проверки IP | MIT/Apache-2.0/ISC/CDLA-Permissive-2.0 | используется |
 | `tar`, `flate2`, `sha2`, `hex` | распаковка и проверка архива Tor Bundle | MIT/Apache-2.0 | используется |

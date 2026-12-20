@@ -438,16 +438,23 @@ Shadowsocks и также выходит через Tor; TCP-сайты откр
 
 ### M8. Адаптация под Android
 
-- [~] Оболочка на Kotlin/Compose с `VpnService`: TUN-дескриптор передаётся в Rust-ядро; системные разрешения и
-      foreground service. Начато: архитектурное решение и этапы — `docs/ANDROID.md` (Kotlin-код/UniFFI-крейт
-      ещё не созданы).
-- [ ] Раздельное туннелирование средствами Android: `VpnService.Builder.addAllowedApplication` /
-      `addDisallowedApplication` (список приложений выбирается в UI).
-- [ ] Интеграция Rust-ядра через UniFFI/JNI; сборка `cdylib` под `arm64-v8a` (и при необходимости `x86_64`).
-- [ ] Tor для Android: решение по поставке (сборка `tor`/`lyrebird` под Android ABI или оценка Arti/Orbot как
-      внешнего компонента) — зафиксировать в плане до начала M8; учесть лицензии и размер.
-- [ ] Inbounds `proxy`/`shadowsocks`/`wireguard` на Android (TUN-режим — через VpnService), уведомления,
-      ограничения фоновой работы.
+- [x] Оболочка на Kotlin/Compose с `VpnService`: TUN-дескриптор (`ParcelFileDescriptor.detachFd`) передаётся в
+      Rust-ядро; разрешение VPN, foreground service (`specialUse`, уведомление с кнопкой «Отключить»), красно-чёрный
+      UI, статус и журнал. Детали — `docs/ANDROID.md`.
+- [x] Раздельное туннелирование средствами Android: в режиме «Выбранные» — `VpnService.Builder.addAllowedApplication`
+      для отмеченных в UI приложений (Saya не в списке, её сокеты Arti идут мимо TUN); в режиме «Все приложения» —
+      `addDisallowedApplication` для самого Saya. Смешивать allowed- и disallowed-списки Android запрещает.
+- [x] Интеграция Rust-ядра через JNI (`crates/saya-mobile` → `libsaya_mobile.so`); собраны `arm64-v8a` и `x86_64`
+      (UniFFI не использовался — выбран прямой JNI).
+- [~] Tor для Android: **отклонение от плана** — вместо собственной сборки `tor`/`lyrebird` встроен Arti 0.49
+      (pure Rust, `rustls`) с loopback SOCKS5; работает только прямой Tor, мосты и PT (`obfs4`/`snowflake`/
+      `webtunnel`) не поддерживаются. Причины и лицензии — `docs/ANDROID.md`, `docs/THIRD_PARTY.md`.
+- [~] Inbounds `proxy`/`shadowsocks`/`wireguard` на Android: реализован только `proxy` (loopback SOCKS5 через Arti),
+      уведомления и журнал; `shadowsocks`/`wireguard` inbounds не портированы; IPv6, UDP кроме DNS и ICMP
+      отбрасываются (fail-closed).
+- [x] Собран debug APK `dist/android/saya-client-android-debug.apk` (Kotlin/Compose + JNI-ядро).
+- [~] Проверка критерия приёмки на реальном устройстве/эмуляторе не выполнялась (в среде сборки нет adb/эмулятора):
+      подтверждены только сборка и упаковка APK, ручной runtime-тест VPN/Tor/per-app split — следующий шаг.
 
 **Критерий приёмки:** на тестовом Android-устройстве VPN-подключение через Saya поднимает Tor, трафик выбранных
 приложений идёт через Tor (или исключённых — напрямую); приложение переживает сворачивание/перезапуск сервиса.

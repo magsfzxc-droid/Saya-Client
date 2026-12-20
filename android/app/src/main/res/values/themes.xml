@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Saya" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#040406</item>
+        <item name="android:colorAccent">#E21A26</item>
+        <item name="android:statusBarColor">#040406</item>
+        <item name="android:navigationBarColor">#040406</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
