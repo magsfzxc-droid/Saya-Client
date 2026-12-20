@@ -5,7 +5,7 @@
 #   - Android NDK r27c (ANDROID_NDK_HOME or NDK_HOME), e.g. 27.2.12479018
 #   - Rust targets: rustup target add aarch64-linux-android x86_64-linux-android
 #   - Gradle 8.9 (GRADLE_HOME or gradle.bat in PATH)
-# Usage: pwsh -File scripts/build-android.ps1 [-Abis "arm64-v8a,x86_64"]
+# Usage: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-android.ps1 [-Abis "arm64-v8a,x86_64"]
 param(
     [string]$Abis = "arm64-v8a,x86_64"
 )
@@ -72,7 +72,9 @@ if ($gradleCmd) {
 }
 Push-Location $android
 try {
-    & $gradleExe --no-daemon --console=plain :app:assembleDebug
+    # Clean packaging avoids zipflinger's incremental-APK padding bloat after
+    # native libraries change (24+ MB APK instead of the normal ~19 MB).
+    & $gradleExe --no-daemon --console=plain :app:clean :app:assembleDebug
     if ($LASTEXITCODE -ne 0) { throw "gradle assembleDebug failed ($LASTEXITCODE)" }
 } finally {
     Pop-Location

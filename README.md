@@ -93,9 +93,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-android.ps1  #
 bash scripts/build-android.sh                 # Linux/macOS (нужен cargo-ndk)
 ```
 
-Ограничения M8: только прямой Tor (без мостов/`lyrebird`); IPv6, UDP кроме DNS и ICMP отбрасываются (fail-closed);
-из inbounds на Android портирован только `proxy` (loopback SOCKS5); запуск на реальном устройстве/эмуляторе
-не проверялся в среде сборки. Подробно — [`docs/ANDROID.md`](docs/ANDROID.md).
+Подключение к Tor показывает прогресс (`Tor: N%`) и прерывается понятной ошибкой через 120 с, если Tor-трафик
+блокируется. Ограничения M8: только прямой Tor (без мостов/`lyrebird`); IPv6, UDP кроме DNS и ICMP отбрасываются
+(fail-closed); из inbounds на Android портирован только `proxy` (loopback SOCKS5); запуск на реальном
+устройстве/эмуляторе не проверялся в среде сборки. Подробно — [`docs/ANDROID.md`](docs/ANDROID.md).
 
 ## Команды CLI (реализовано)
 

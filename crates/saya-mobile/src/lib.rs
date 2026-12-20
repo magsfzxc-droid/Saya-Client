@@ -30,7 +30,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arti_client::config::TorClientConfigBuilder;
-use arti_client::{TorClient, TorClientConfig};
+use arti_client::status::{BlockageKind, BootstrapStatus};
+use arti_client::{BootstrapBehavior, TorClient, TorClientConfig};
+use futures::StreamExt;
 use jni::objects::{JObject, JString};
 use jni::sys::{jint, jstring};
 use jni::JNIEnv;
@@ -42,6 +44,11 @@ use tokio::net::{TcpListener, TcpStream};
 
 const DEFAULT_SOCKS_PORT: u16 = 9150;
 const MAX_LOGS: usize = 64;
+/// Direct Tor bootstrap should normally finish well within a minute; if the
+/// network silently drops Tor traffic, fail visibly instead of spinning
+/// forever in the "bootstrapping" state.
+const BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(120);
+const BOOTSTRAP_TICK: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Serialize)]
 struct MobileStatus {
@@ -130,6 +137,26 @@ fn set_status(state: &str, message: &str, socks_port: Option<u16>, bootstrapped:
     log_line(&format!("{state}: {message}"));
 }
 
+fn blockage_ru(kind: BlockageKind) -> &'static str {
+    match kind {
+        BlockageKind::Disabled => "ожидание запуска",
+        BlockageKind::Offline => "нет доступа к сети",
+        BlockageKind::Filtering => "соединение фильтруется",
+        BlockageKind::CantReachTor => "сеть Tor недоступна",
+        BlockageKind::ClockSkewed => "неверные дата/время устройства",
+        BlockageKind::CantBootstrap => "не удаётся получить данные сети Tor",
+        _ => "Tor не может продолжить подключение",
+    }
+}
+
+fn bootstrap_message(status: &BootstrapStatus) -> String {
+    let percent = (status.as_frac() * 100.0).round().clamp(0.0, 100.0) as u32;
+    match status.blocked() {
+        Some(blocked) => format!("Tor: {percent}% — {}", blockage_ru(blocked.kind())),
+        None => format!("Tor: {percent}%"),
+    }
+}
+
 fn current_status_json() -> String {
     let status = STATUS.lock().unwrap_or_else(|p| p.into_inner()).clone();
     serde_json::to_string(&status).unwrap_or_else(|_| {
@@ -194,7 +221,7 @@ impl TunDevice for AndroidTun {
         if packet.is_empty() {
             return false;
         }
-        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if state.closed || state.fd < 0 {
             return false;
         }
@@ -276,15 +303,28 @@ pub extern "system" fn Java_com_saya_client_MobileCore_nativeStart(
     let thread = std::thread::Builder::new()
         .name("saya-mobile-core".to_owned())
         .spawn(move || {
-            run_core(
-                generation,
-                thread_tun,
-                state_dir,
-                cache_dir,
-                requested_port,
-                thread_shutdown,
-                thread_socks,
-            );
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                run_core(
+                    generation,
+                    thread_tun,
+                    state_dir,
+                    cache_dir,
+                    requested_port,
+                    thread_shutdown,
+                    thread_socks,
+                );
+            }));
+            if result.is_err() {
+                log_line("core thread panicked");
+                if CURRENT_GEN.load(Ordering::SeqCst) == generation {
+                    set_status(
+                        "error",
+                        "внутренняя ошибка ядра Android (panic); подробности в logcat",
+                        None,
+                        Some(false),
+                    );
+                }
+            }
         });
     match thread {
         Ok(handle) => {
@@ -342,6 +382,7 @@ fn run_core(
             return;
         }
     };
+    let shutdown_after = Arc::clone(&shutdown);
     runtime.block_on(async move {
         let config = match build_tor_config(&state_dir, &cache_dir) {
             Ok(cfg) => cfg,
@@ -353,20 +394,23 @@ fn run_core(
                 return;
             }
         };
-        set_status(
-            "bootstrapping",
-            "подключение к сети Tor (Arti), это может занять до минуты",
-            Some(0),
-            Some(false),
-        );
-        let tor = match TorClient::create_bootstrapped(config).await {
+        // Use manual bootstrap so the UI can show Arti's real progress instead
+        // of an opaque "connecting" state. `create_bootstrapped` can retry
+        // forever when Tor traffic is silently dropped (common on mobile
+        // networks/firewalls), so the loop below also has a hard deadline.
+        let tor = match TorClient::builder()
+            .config(config)
+            .bootstrap_behavior(BootstrapBehavior::Manual)
+            .create_unbootstrapped_async()
+            .await
+        {
             Ok(client) => client,
             Err(err) => {
-                log_line(&format!("arti bootstrap error: {err}"));
+                log_line(&format!("arti client create error: {err}"));
                 if CURRENT_GEN.load(Ordering::SeqCst) == generation {
                     set_status(
                         "error",
-                        &format!("не удалось подключиться к Tor: {err}"),
+                        &format!("не удалось создать клиент Tor: {err}"),
                         None,
                         Some(false),
                     );
@@ -374,6 +418,79 @@ fn run_core(
                 return;
             }
         };
+        if shutdown.load(Ordering::SeqCst) {
+            return;
+        }
+        set_status("bootstrapping", "Tor: 0%", Some(0), Some(false));
+        let mut bootstrap_events = tor.bootstrap_events();
+        let bootstrap = tor.bootstrap();
+        tokio::pin!(bootstrap);
+        let mut ticker = tokio::time::interval(BOOTSTRAP_TICK);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let deadline = tokio::time::sleep(BOOTSTRAP_TIMEOUT);
+        tokio::pin!(deadline);
+        let mut last_message = String::new();
+        loop {
+            tokio::select! {
+                result = &mut bootstrap => {
+                    match result {
+                        Ok(()) => {
+                            log_line("Arti bootstrap завершён");
+                            break;
+                        }
+                        Err(err) => {
+                            log_line(&format!("arti bootstrap error: {err}"));
+                            if CURRENT_GEN.load(Ordering::SeqCst) == generation {
+                                set_status(
+                                    "error",
+                                    &format!("не удалось подключиться к Tor: {err}"),
+                                    None,
+                                    Some(false),
+                                );
+                            }
+                            return;
+                        }
+                    }
+                }
+                maybe_status = bootstrap_events.next() => {
+                    if let Some(status) = maybe_status {
+                        let message = bootstrap_message(&status);
+                        if message != last_message {
+                            last_message = message;
+                            if CURRENT_GEN.load(Ordering::SeqCst) == generation {
+                                set_status("bootstrapping", &last_message, Some(0), Some(false));
+                            }
+                        }
+                    }
+                }
+                _ = ticker.tick() => {
+                    if shutdown.load(Ordering::SeqCst) {
+                        log_line("bootstrap отменён остановкой VPN");
+                        return;
+                    }
+                }
+                _ = &mut deadline => {
+                    let detail = if last_message.is_empty() {
+                        "нет прогресса".to_owned()
+                    } else {
+                        last_message
+                    };
+                    log_line(&format!("arti bootstrap timeout: {detail}"));
+                    if CURRENT_GEN.load(Ordering::SeqCst) == generation {
+                        set_status(
+                            "error",
+                            &format!(
+                                "Tor не подключился за {} с: {detail}",
+                                BOOTSTRAP_TIMEOUT.as_secs()
+                            ),
+                            None,
+                            Some(false),
+                        );
+                    }
+                    return;
+                }
+            }
+        }
         if shutdown.load(Ordering::SeqCst) {
             return;
         }
@@ -442,9 +559,12 @@ fn run_core(
         if let Some(handle) = tun_handle {
             let _ = handle.join();
         }
-        drop(tor);
     });
-    if CURRENT_GEN.load(Ordering::SeqCst) == generation {
+    // Only replace the status with "idle" for a normal stop. On bootstrap/bind/
+    // runtime errors the error status must survive so Kotlin's poller can show
+    // it and tear the service down; otherwise it was immediately overwritten
+    // and the UI looked like it was still starting forever.
+    if shutdown_after.load(Ordering::SeqCst) && CURRENT_GEN.load(Ordering::SeqCst) == generation {
         set_status("idle", "ядро остановлено", Some(0), Some(false));
     }
 }

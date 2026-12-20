@@ -449,6 +449,9 @@ Shadowsocks и также выходит через Tor; TCP-сайты откр
 - [~] Tor для Android: **отклонение от плана** — вместо собственной сборки `tor`/`lyrebird` встроен Arti 0.49
       (pure Rust, `rustls`) с loopback SOCKS5; работает только прямой Tor, мосты и PT (`obfs4`/`snowflake`/
       `webtunnel`) не поддерживаются. Причины и лицензии — `docs/ANDROID.md`, `docs/THIRD_PARTY.md`.
+- [x] Bootstrap Arti с прогрессом (`bootstrap_events`: проценты и причина блокировки) и жёстким таймаутом 120 с;
+      ошибки bootstrap/bind/runtime не перезаписываются статусом `idle`, panic фонового потока перехватывается и
+      показывается как ошибка. Это устраняет «вечное подключение к Tor» при заблокированном/молчащем Tor-трафике.
 - [~] Inbounds `proxy`/`shadowsocks`/`wireguard` на Android: реализован только `proxy` (loopback SOCKS5 через Arti),
       уведомления и журнал; `shadowsocks`/`wireguard` inbounds не портированы; IPv6, UDP кроме DNS и ICMP
       отбрасываются (fail-closed).

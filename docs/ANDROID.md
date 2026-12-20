@@ -62,9 +62,14 @@
   `TunGuard` в `run_core` гарантирует закрытие на всех путях выхода (ошибки runtime/конфигурации/bootstrap/
   bind/создания TUN-потока), без двойного закрытия при отказе `nativeStart`.
 - Запуск: Tokio runtime → `TorClientConfigBuilder::from_directories(state, cache).build()` →
-  `TorClient::create_bootstrapped(config)` → loopback SOCKS5-сервер на `127.0.0.1:9150`
-  (если порт занят — эфемерный порт, фактический виден в статусе) → поток
-  `saya_tunnel::run_tunnel_with_options` с `AndroidTun`.
+  `TorClient::builder().bootstrap_behavior(Manual).create_unbootstrapped_async()` →
+  `TorClient::bootstrap()`. Прогресс берётся из `bootstrap_events()` и показывается в UI/уведомлении
+  (`Tor: N%`, при блокировке — причина: нет сети/фильтрация/недоступен Tor/неверные часы).
+  Жёсткий таймаут bootstrap — 120 с: по истечении статус переходит в `error`, а не висит вечно в
+  «подключении». Ошибки bootstrap/bind/runtime не перезаписываются статусом `idle`, поэтому UI и
+  foreground-поллер видят их и корректно останавливают сервис. После успешного bootstrap —
+  loopback SOCKS5-сервер на `127.0.0.1:9150` (если порт занят — эфемерный порт, фактический виден в
+  статусе) → поток `saya_tunnel::run_tunnel_with_options` с `AndroidTun`.
 - SOCKS5-сервер: `VER=5`, метод `0x00` (без auth, только loopback), команда `CONNECT`
   (`ATYP` IPv4/domain/IPv6); домены и адреса соединяются через `TorClient::connect`, затем
   `tokio::io::copy_bidirectional`.
@@ -143,10 +148,10 @@ JDK 21 (Temurin) и Gradle 8.9; локальные пути тулчейна в 
   собственный per-process split движка (`FlowOwnerLookup`) на Android не используется (для Android
   реализована fallback-заглушка в `saya-platform`).
 - Остановка `nativeStop()` не блокирует UI: TUN-fd закрывается немедленно (VPN-интерфейс снимается
-  сразу), а фоновый поток старого запуска, если bootstrap Arti ещё идёт, завершится после его окончания;
-  его обновления статуса игнорируются благодаря generation-счётчику. Повторный запуск безопасен: старый
-  TUN-fd уже закрыт, а новый запуск получает свой generation и новый SOCKS5-порт (при занятом 9150 —
-  эфемерный).
+  сразу), а фоновый поток старого запуска отменяет bootstrap в течение ~250 мс (опрос `shutdown`) и
+  завершается; его обновления статуса игнорируются благодаря generation-счётчику. Повторный запуск
+  безопасен: старый TUN-fd уже закрыт, а новый запуск получает свой generation и новый SOCKS5-порт
+  (при занятом 9150 — эфемерный).
 - `FOREGROUND_SERVICE_SPECIAL_USE` требует декларации `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` (добавлена);
   для публикации в Google Play потребуется обоснование типа FGS и, вероятно, release-подпись/политики.
 - Логи ядра хранятся в памяти (последние 64 строки) и в статусе JNI; на диск не пишутся.

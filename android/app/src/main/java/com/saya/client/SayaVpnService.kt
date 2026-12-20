@@ -109,7 +109,7 @@ class SayaVpnService : VpnService() {
         )
         val text = when (status.state) {
             "connected" -> "Tor подключён · SOCKS5 127.0.0.1:${status.socksPort}"
-            "bootstrapping" -> "Подключение к сети Tor…"
+            "bootstrapping" -> status.message.ifEmpty { "Подключение к сети Tor…" }
             "starting" -> "Запуск ядра…"
             "error" -> "Ошибка: ${status.message}"
             else -> "VPN активен"
