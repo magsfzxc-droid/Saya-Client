@@ -13,6 +13,16 @@
 > строки мостов вводятся вручную) — в [`docs/ANDROID.md`](docs/ANDROID.md) и примечаниях в
 > [`docs/PLAN.md`](docs/PLAN.md). Архитектура — в [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
+## Скачать готовые сборки
+
+Готовые файлы лежат в [`releases/`](releases/README.md):
+
+- [`releases/Saya-Client-windows-x64.zip`](releases/Saya-Client-windows-x64.zip) — портативная сборка Windows x64;
+- [`releases/saya-client-android-debug.apk`](releases/saya-client-android-debug.apk) — Android APK (debug-подпись);
+- [`releases/SHA256SUMS.txt`](releases/SHA256SUMS.txt) — контрольные суммы SHA-256.
+
+Обновить папку после сборки: `scripts/publish-releases.ps1`.
+
 ## Возможности (целевые)
 
 - **Windows 10/11 x86_64** в первую очередь; **Android 8.0+ (API 26+)** — встроенный Arti + `VpnService` + `lyrebird`

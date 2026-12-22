@@ -1,0 +1,2 @@
+498d196c29255b084d77e8c78bb3e903a198bdc0db4181239f600fc0db375d61  Saya-Client-windows-x64.zip
+45dd8cd1ded59d3647febda454472a46e720bf0bacc9ba2ce47943e672b9d6c5  saya-client-android-debug.apk
