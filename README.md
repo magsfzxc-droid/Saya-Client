@@ -7,15 +7,16 @@
 > Статус: **Windows 10/11 x64 — M0–M6** (ядро Tor, `proxy`, `tun`, `tun-split`, `wireguard`, `shadowsocks`, TUI/CLI,
 > `sayad` + IPC, установщик); **Linux x86_64 — M7 в работе** (TUN `/dev/net/tun`, маршруты/DNS, GSettings-прокси,
 > Unix-сокет IPC, systemd unit, скрипты сборки/установки; см. раздел «Linux» ниже); **Android — M8**: собран debug APK
-> (Kotlin/Compose `VpnService` + встроенный Arti 0.49, только прямой Tor без мостов). Ручная матрица TUN/tun-split на
-> Windows с правами администратора — см. [`docs/TESTING.md`](docs/TESTING.md); Android-ограничения и отклонение по Tor
-> (Arti вместо сборки `tor`/`lyrebird`, без мостов) — в [`docs/ANDROID.md`](docs/ANDROID.md) и примечаниях в
+> (Kotlin/Compose `VpnService` + встроенный Arti 0.49 + `lyrebird` PT: прямой Tor, `obfs4`/`snowflake`/`webtunnel`
+> и vanilla-мосты). Ручная матрица TUN/tun-split на Windows с правами администратора — см.
+> [`docs/TESTING.md`](docs/TESTING.md); Android-ограничения и отклонение по Tor (Arti вместо сборки `tor`,
+> строки мостов вводятся вручную) — в [`docs/ANDROID.md`](docs/ANDROID.md) и примечаниях в
 > [`docs/PLAN.md`](docs/PLAN.md). Архитектура — в [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Возможности (целевые)
 
-- **Windows 10/11 x86_64** в первую очередь; **Android 8.0+ (API 26+)** — встроенный Arti + `VpnService` (M8, без мостов);
-  Linux-часть развивается после Windows.
+- **Windows 10/11 x86_64** в первую очередь; **Android 8.0+ (API 26+)** — встроенный Arti + `VpnService` + `lyrebird`
+  (прямой Tor или мосты/PT: `obfs4`, `snowflake`, `webtunnel`); Linux-часть развивается после Windows.
 - **Ядро Tor** как в «Воле»:
   - автоматическая загрузка официального Tor Expert Bundle с зеркал Tor Project и проверка SHA-256;
   - режимы подключения к Tor: `auto`, `snowflake`, `obfs4`, `direct`, `custom`;
@@ -76,10 +77,12 @@ cargo run -p saya-tui                # терминальный интерфей
 ## Android (M8)
 
 Отдельное приложение в `android/` (Kotlin/Compose, красно-чёрная тема) + Rust-ядро `crates/saya-mobile`
-(`cdylib`/JNI). Внутри — встроенный **Arti 0.49** (Tor на Rust) и TUN-движок `saya-tunnel`; `VpnService`
-создаёт TUN: в режиме «Все приложения» собственные сокеты Saya исключаются через
-`addDisallowedApplication`, в режиме «Выбранные» используется только `addAllowedApplication` для
-отмеченных пакетов (смешивать эти списки Android запрещает). Готовый APK (debug-подпись):
+(`cdylib`/JNI). Внутри — встроенный **Arti 0.49** (Tor на Rust), TUN-движок `saya-tunnel` и встроенный
+PT-плагин **lyrebird** (`obfs4`/`snowflake`/`webtunnel` + vanilla-мосты). `VpnService` создаёт TUN: в режиме
+«Все приложения» собственные сокеты Saya исключаются через `addDisallowedApplication`, в режиме «Выбранные»
+используется только `addAllowedApplication` для отмеченных пакетов (смешивать эти списки Android запрещает).
+В UI есть режимы «Прямой Tor» / «Мосты (PT)» и поле строк `Bridge ...` (по умолчанию — Snowflake). Готовый APK
+(debug-подпись):
 
 ```text
 dist/android/saya-client-android-debug.apk
@@ -93,10 +96,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-android.ps1  #
 bash scripts/build-android.sh                 # Linux/macOS (нужен cargo-ndk)
 ```
 
-Подключение к Tor показывает прогресс (`Tor: N%`) и прерывается понятной ошибкой через 120 с, если Tor-трафик
-блокируется. Ограничения M8: только прямой Tor (без мостов/`lyrebird`); IPv6, UDP кроме DNS и ICMP отбрасываются
-(fail-closed); из inbounds на Android портирован только `proxy` (loopback SOCKS5); запуск на реальном
-устройстве/эмуляторе не проверялся в среде сборки. Подробно — [`docs/ANDROID.md`](docs/ANDROID.md).
+Подключение к Tor показывает прогресс (`Tor: N%`) и прерывается понятной ошибкой через 120 с (180 с для
+мостов). Ограничения M8: IPv6, UDP кроме DNS и ICMP отбрасываются (fail-closed); из inbounds на Android
+портирован только `proxy` (loopback SOCKS5); свежие строки `obfs4`/`webtunnel` нужно вставлять вручную
+(автополучения через Moat API нет); запуск на реальном устройстве/эмуляторе не проверялся в среде сборки.
+Подробно — [`docs/ANDROID.md`](docs/ANDROID.md).
 
 ## Команды CLI (реализовано)
 

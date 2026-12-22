@@ -9,20 +9,23 @@
 Изначально для M8 планировалась собственная кросс-сборка официальных `tor` + `lyrebird` под Android ABI.
 В ходе реализации от этого пришлось отказаться:
 
-- кросс-сборка `tor` (C/OpenSSL/libevent/zlib) и `lyrebird` (Go) под Android в среде сборки без готовых
-  Android-тулчейнов Tor Project слишком трудоёмка и хрупка, а готовых официальных Android-бинарников
-  Tor Expert Bundle не существует (Orbot использует свои сборки);
+- кросс-сборка `tor` (C/OpenSSL/libevent/zlib) под Android в среде сборки без готовых Android-тулчейнов
+  Tor Project слишком трудоёмка и хрупка, а готовых официальных Android-бинарников Tor Expert Bundle не
+  существует (Orbot использует свои сборки);
 - вместо внешнего процесса Tor в приложение встроен **Arti 0.49** (`arti-client`, pure Rust, `rustls`,
-  `compression`; `default-features = false`, без `native-tls`/OpenSSL) — официальный Rust-клиент Tor Project.
-  Это даёт один самодостаточный `cdylib` (`libsaya_mobile.so`) без внешних бинарников и без зависимости
-  от Orbot.
+  `compression`, `pt-client`; `default-features = false`, без `native-tls`/OpenSSL) — официальный Rust-клиент
+  Tor Project. Это даёт самодостаточный `cdylib` (`libsaya_mobile.so`).
 
 Следствия:
 
 - **Поддерживается прямой Tor** (directory guards → middle → exit) с bootstrap из приложения.
-- **Мосты и pluggable transports (`obfs4`/`snowflake`/`webtunnel`, `lyrebird`) в этой сборке не поддерживаются.**
-  Это главное ограничение M8; подключение Arti `pt-client`/мостов — следующий шаг.
-- Лицензии: Arti и его зависимости — MIT/Apache-2.0 (см. `docs/THIRD_PARTY.md`).
+- **Поддерживаются мосты и pluggable transports**: Arti `pt-client`/`tor-ptmgr` запускает встроенный
+  `lyrebird` (`liblyrebird.so` для `arm64-v8a`/`x86_64`, собран из исходников Go + Android NDK) через
+  `TransportConfig`; доступны `obfs4`, `snowflake`, `webtunnel`, `meeklite` и vanilla-мосты (`Bridge IP:port`).
+  В UI есть режимы «Прямой Tor» / «Мосты (PT)» и поле строк `Bridge ...`; по умолчанию подставлена
+  Snowflake-строка, для `obfs4`/`webtunnel` пользователь вставляет свежие строки с `bridges.torproject.org`.
+  Автоматического получения строк мостов через Moat API пока нет.
+- Лицензии: Arti и его зависимости — MIT/Apache-2.0; `lyrebird` — BSD-3-Clause/GPL-3 (см. `docs/THIRD_PARTY.md`).
 
 ## Компоненты
 
@@ -53,20 +56,23 @@
 ### Rust-ядро (`crates/saya-mobile`)
 
 - JNI-точки входа пакета `com.saya.client.MobileCore`:
-  `Java_com_saya_client_MobileCore_nativeStart(fd, stateDir, cacheDir, socksPort) -> jint`
-  (0 — запуск принят, отрицательное — ошибка аргументов/потока), `nativeStop()`,
+  `Java_com_saya_client_MobileCore_nativeStart(fd, stateDir, cacheDir, socksPort, bridgeLines, ptPath) -> jint`
+  (0 — запуск принят, отрицательное — ошибка аргументов/потока; `bridgeLines` — многострочный список мостов,
+  `ptPath` — путь к `liblyrebird.so` в `nativeLibraryDir`), `nativeStop()`,
   `nativeStatus() -> jstring` (JSON: `state`, `message`, `socks_port`, `bootstrapped`, `logs`),
   `nativeSocksPort() -> jint`.
 - `AndroidTun` реализует `saya_platform::TunDevice` поверх TUN-fd: `poll(POLLIN)` + `read`/`write`.
   Дескриптор хранится в общем `TunFdState` (под `Mutex`): `nativeStop()` закрывает его сразу, а
   `TunGuard` в `run_core` гарантирует закрытие на всех путях выхода (ошибки runtime/конфигурации/bootstrap/
   bind/создания TUN-потока), без двойного закрытия при отказе `nativeStart`.
-- Запуск: Tokio runtime → `TorClientConfigBuilder::from_directories(state, cache).build()` →
+- Запуск: Tokio runtime → `TorClientConfigBuilder::from_directories(state, cache)`; при непустом
+  `bridgeLines` строки парсятся в `BridgeConfigBuilder`, для PT-транспортов (`obfs4`, `snowflake`, `webtunnel`,
+  `meeklite`) добавляется `TransportConfig` с путём `ptPath` и `run_on_startup(true)` → `.build()` →
   `TorClient::builder().bootstrap_behavior(Manual).create_unbootstrapped_async()` →
   `TorClient::bootstrap()`. Прогресс берётся из `bootstrap_events()` и показывается в UI/уведомлении
   (`Tor: N%`, при блокировке — причина: нет сети/фильтрация/недоступен Tor/неверные часы).
-  Жёсткий таймаут bootstrap — 120 с: по истечении статус переходит в `error`, а не висит вечно в
-  «подключении». Ошибки bootstrap/bind/runtime не перезаписываются статусом `idle`, поэтому UI и
+  Жёсткий таймаут bootstrap — 120 с для прямого Tor и 180 с для мостов: по истечении статус переходит в
+  `error`, а не висит вечно в «подключении». Ошибки bootstrap/bind/runtime не перезаписываются статусом `idle`, поэтому UI и
   foreground-поллер видят их и корректно останавливают сервис. После успешного bootstrap —
   loopback SOCKS5-сервер на `127.0.0.1:9150` (если порт занят — эфемерный порт, фактический виден в
   статусе) → поток `saya_tunnel::run_tunnel_with_options` с `AndroidTun`.
@@ -80,8 +86,11 @@
   приложениям устройства как SOCKS5-прокси через Tor.
 
 Сборка нативной библиотеки: `scripts/build-android.ps1` (Windows) сам выставляет линкер и `CC`/`AR` для
-NDK r27c и вызывает `cargo build --release --target <triple> -p saya-mobile`; `scripts/build-android.sh`
-(Linux/macOS) использует `cargo ndk` (`cargo install cargo-ndk --locked`). Имя библиотеки — `libsaya_mobile.so`.
+NDK r27c и вызывает `cargo build --release --target <triple> -p saya-mobile`, затем копирует в `jniLibs`
+`liblyrebird.so` из `third_party/lyrebird/android/<abi>/` (или из `SAYA_LYREBIRD_DIR`). `scripts/build-android.sh`
+(Linux/macOS) использует `cargo ndk` (`cargo install cargo-ndk --locked`). Имена библиотек — `libsaya_mobile.so`
+и `liblyrebird.so`; обе упаковываются в APK как native libs и извлекаются Android в `nativeLibraryDir`
+(`useLegacyPackaging = true`), откуда Arti запускает PT-процесс.
 
 ## Сборка APK
 
@@ -136,7 +145,10 @@ JDK 21 (Temurin) и Gradle 8.9; локальные пути тулчейна в 
 
 - **Нет runtime-теста на устройстве/эмуляторе**: VPN-разрешение, bootstrap Arti, передача трафика через
   TUN/SOCKS5, per-app split и уведомление проверены только сборкой, а не запуском.
-- **Мосты/PT не поддерживаются** (см. выше), только прямой Tor.
+- **Мосты/PT**: поддержаны vanilla-мосты и `obfs4`/`snowflake`/`webtunnel`/`meeklite` через встроенный
+  `lyrebird`; автоматического получения свежих строк мостов (Moat API) нет — Snowflake-строка в UI может
+  устареть, `obfs4`/`webtunnel` строки нужно вставлять вручную. Размер APK вырос из-за двух копий Go-бинарника
+  `lyrebird` (arm64-v8a/x86_64). Работа PT-процесса на реальном Android-устройстве не проверялась.
 - **Inbounds**: на Android реализован только `proxy` (loopback SOCKS5 через Arti). `shadowsocks` и
   `wireguard` inbounds в Android-приложение не портированы (TUN-часть занята VPN-сервисом; ядро
   `saya-tunnel`/`saya-inbounds` для них на Android не обвязано).

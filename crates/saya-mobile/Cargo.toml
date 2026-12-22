@@ -18,7 +18,7 @@ crate-type = ["cdylib", "rlib"]
 # "android")`, so host workspace builds/clippy/tests compile it as an empty
 # library without pulling Arti's dependency graph.
 [target.'cfg(target_os = "android")'.dependencies]
-arti-client = { version = "0.49", default-features = false, features = ["tokio", "rustls", "compression"] }
+arti-client = { version = "0.49", default-features = false, features = ["tokio", "rustls", "compression", "pt-client"] }
 futures = "0.3"
 jni = "0.21"
 libc = "0.2"

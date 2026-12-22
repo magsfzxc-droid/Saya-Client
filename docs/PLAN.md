@@ -446,10 +446,13 @@ Shadowsocks и также выходит через Tor; TCP-сайты откр
       `addDisallowedApplication` для самого Saya. Смешивать allowed- и disallowed-списки Android запрещает.
 - [x] Интеграция Rust-ядра через JNI (`crates/saya-mobile` → `libsaya_mobile.so`); собраны `arm64-v8a` и `x86_64`
       (UniFFI не использовался — выбран прямой JNI).
-- [~] Tor для Android: **отклонение от плана** — вместо собственной сборки `tor`/`lyrebird` встроен Arti 0.49
-      (pure Rust, `rustls`) с loopback SOCKS5; работает только прямой Tor, мосты и PT (`obfs4`/`snowflake`/
-      `webtunnel`) не поддерживаются. Причины и лицензии — `docs/ANDROID.md`, `docs/THIRD_PARTY.md`.
-- [x] Bootstrap Arti с прогрессом (`bootstrap_events`: проценты и причина блокировки) и жёстким таймаутом 120 с;
+- [~] Tor для Android: **отклонение от плана** — вместо собственной сборки `tor` встроен Arti 0.49
+      (pure Rust, `rustls`, `pt-client`) с loopback SOCKS5. **Мосты и PT поддержаны**: `tor-ptmgr` запускает
+      встроенный `lyrebird` (`obfs4`/`snowflake`/`webtunnel`/`meeklite`) и vanilla-мосты; в UI есть режим
+      «Мосты (PT)» и поле строк `Bridge ...`, по умолчанию — Snowflake. Автополучения строк мостов (Moat API)
+      нет. Причины и лицензии — `docs/ANDROID.md`, `docs/THIRD_PARTY.md`.
+- [x] Bootstrap Arti с прогрессом (`bootstrap_events`: проценты и причина блокировки) и жёстким таймаутом 120 с
+      (180 с для мостов/PT);
       ошибки bootstrap/bind/runtime не перезаписываются статусом `idle`, panic фонового потока перехватывается и
       показывается как ошибка. Это устраняет «вечное подключение к Tor» при заблокированном/молчащем Tor-трафике.
 - [~] Inbounds `proxy`/`shadowsocks`/`wireguard` на Android: реализован только `proxy` (loopback SOCKS5 через Arti),

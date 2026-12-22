@@ -17,7 +17,14 @@ object MobileCore {
         System.loadLibrary("saya_mobile")
     }
 
-    external fun nativeStart(fd: Int, stateDir: String, cacheDir: String, socksPort: Int): Int
+    external fun nativeStart(
+        fd: Int,
+        stateDir: String,
+        cacheDir: String,
+        socksPort: Int,
+        bridgeLines: String,
+        ptPath: String,
+    ): Int
     external fun nativeStop()
     external fun nativeStatus(): String
     external fun nativeSocksPort(): Int

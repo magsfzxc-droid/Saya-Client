@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -53,6 +54,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -174,6 +177,15 @@ private fun SayaScreen(activity: ComponentActivity) {
     var selected by remember {
         mutableStateOf(prefs.getStringSet("packages", emptySet())?.toSet() ?: emptySet())
     }
+    var useBridges by remember {
+        mutableStateOf(prefs.getBoolean(SayaVpnService.KEY_USE_BRIDGES, false))
+    }
+    var bridgeLines by remember {
+        mutableStateOf(
+            prefs.getString(SayaVpnService.KEY_BRIDGE_LINES, SayaVpnService.DEFAULT_BRIDGE_LINES)
+                ?: SayaVpnService.DEFAULT_BRIDGE_LINES,
+        )
+    }
     val apps = remember { loadApps(activity) }
 
     fun saveSelection(newSelection: Set<String>) {
@@ -184,6 +196,16 @@ private fun SayaScreen(activity: ComponentActivity) {
     fun savePerApp(value: Boolean) {
         perApp = value
         prefs.edit().putBoolean("per_app", value).apply()
+    }
+
+    fun saveUseBridges(value: Boolean) {
+        useBridges = value
+        prefs.edit().putBoolean(SayaVpnService.KEY_USE_BRIDGES, value).apply()
+    }
+
+    fun saveBridgeLines(value: String) {
+        bridgeLines = value
+        prefs.edit().putString(SayaVpnService.KEY_BRIDGE_LINES, value).apply()
     }
 
     fun startServiceNow() {
@@ -394,6 +416,78 @@ private fun SayaScreen(activity: ComponentActivity) {
                             }
                         }
                     }
+                }
+            }
+
+            PanelCard {
+                PanelTitle("МОСТЫ И PT")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ModeButton(
+                        text = "Прямой Tor",
+                        selected = !useBridges,
+                        modifier = Modifier.weight(1f),
+                        onClick = { saveUseBridges(false) },
+                    )
+                    ModeButton(
+                        text = "Мосты (PT)",
+                        selected = useBridges,
+                        modifier = Modifier.weight(1f),
+                        onClick = { saveUseBridges(true) },
+                    )
+                }
+                if (useBridges) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Строки Bridge ... (obfs4, snowflake, webtunnel или vanilla). " +
+                            "Встроенный PT-плагин lyrebird запускается через Arti автоматически.",
+                        color = Muted,
+                        fontSize = 11.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    BasicTextField(
+                        value = bridgeLines,
+                        onValueChange = { saveBridgeLines(it) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 96.dp, max = 180.dp)
+                            .border(1.dp, RedDark, RoundedCornerShape(10.dp)),
+                        textStyle = TextStyle(
+                            color = TextMain,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                        cursorBrush = SolidColor(RedBright),
+                        maxLines = 8,
+                        decorationBox = { innerTextField ->
+                            Box(modifier = Modifier.padding(10.dp)) {
+                                if (bridgeLines.isEmpty()) {
+                                    Text(
+                                        text = "Bridge obfs4 1.2.3.4:443 ... cert=... iat-mode=0",
+                                        color = Muted,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        },
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "По умолчанию подставлена Snowflake-строка. Для obfs4/webtunnel " +
+                            "вставьте свежие строки из bridges.torproject.org.",
+                        color = Muted,
+                        fontSize = 10.sp,
+                    )
+                } else {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Прямое подключение к сети Tor. Если провайдер блокирует Tor, " +
+                            "выберите «Мосты (PT)» и при необходимости вставьте свои строки мостов.",
+                        color = Muted,
+                        fontSize = 11.sp,
+                    )
                 }
             }
 

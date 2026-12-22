@@ -21,15 +21,18 @@
 // graph into every host build.
 #![cfg(target_os = "android")]
 
+use std::collections::BTreeSet;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::fd::RawFd;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use arti_client::config::TorClientConfigBuilder;
+use arti_client::config::pt::TransportConfigBuilder;
+use arti_client::config::{BridgeConfigBuilder, CfgPath, PtTransportName, TorClientConfigBuilder};
 use arti_client::status::{BlockageKind, BootstrapStatus};
 use arti_client::{BootstrapBehavior, TorClient, TorClientConfig};
 use futures::StreamExt;
@@ -48,6 +51,8 @@ const MAX_LOGS: usize = 64;
 /// network silently drops Tor traffic, fail visibly instead of spinning
 /// forever in the "bootstrapping" state.
 const BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(120);
+/// Snowflake/WebTunnel obfuscation needs extra time to find a working bridge.
+const BRIDGE_BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(180);
 const BOOTSTRAP_TICK: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Serialize)]
@@ -248,6 +253,8 @@ pub extern "system" fn Java_com_saya_client_MobileCore_nativeStart(
     state_dir: JString,
     cache_dir: JString,
     socks_port: jint,
+    bridge_lines: JString,
+    pt_path: JString,
 ) -> jint {
     if fd < 0 {
         set_status("error", "некорректный TUN-дескриптор", None, Some(false));
@@ -264,6 +271,20 @@ pub extern "system" fn Java_com_saya_client_MobileCore_nativeStart(
         Ok(value) => value.into(),
         Err(_) => {
             set_status("error", "не передана директория cache", None, Some(false));
+            return -2;
+        }
+    };
+    let bridge_lines: String = match env.get_string(&bridge_lines) {
+        Ok(value) => value.into(),
+        Err(_) => {
+            set_status("error", "не переданы строки мостов", None, Some(false));
+            return -2;
+        }
+    };
+    let pt_path: String = match env.get_string(&pt_path) {
+        Ok(value) => value.into(),
+        Err(_) => {
+            set_status("error", "не передан путь к PT-бинарнику", None, Some(false));
             return -2;
         }
     };
@@ -310,6 +331,8 @@ pub extern "system" fn Java_com_saya_client_MobileCore_nativeStart(
                     state_dir,
                     cache_dir,
                     requested_port,
+                    bridge_lines,
+                    pt_path,
                     thread_shutdown,
                     thread_socks,
                 );
@@ -355,6 +378,8 @@ fn run_core(
     state_dir: String,
     cache_dir: String,
     requested_port: u16,
+    bridge_lines: String,
+    pt_path: String,
     shutdown: Arc<AtomicBool>,
     socks_atomic: Arc<AtomicU16>,
 ) {
@@ -382,14 +407,35 @@ fn run_core(
             return;
         }
     };
+    let bridge_count = bridge_lines
+        .lines()
+        .filter(|line| {
+            let line = line.trim();
+            !line.is_empty() && !line.starts_with('#')
+        })
+        .count();
+    let use_bridges = bridge_count > 0;
+    let bootstrap_timeout = if use_bridges {
+        BRIDGE_BOOTSTRAP_TIMEOUT
+    } else {
+        BOOTSTRAP_TIMEOUT
+    };
+    if use_bridges {
+        log_line(&format!("Tor: настроено мостов: {bridge_count}"));
+    }
     let shutdown_after = Arc::clone(&shutdown);
     runtime.block_on(async move {
-        let config = match build_tor_config(&state_dir, &cache_dir) {
+        let config = match build_tor_config(&state_dir, &cache_dir, &bridge_lines, &pt_path) {
             Ok(cfg) => cfg,
             Err(err) => {
                 log_line(&format!("config error: {err}"));
                 if CURRENT_GEN.load(Ordering::SeqCst) == generation {
-                    set_status("error", "ошибка конфигурации Arti", None, Some(false));
+                    set_status(
+                        "error",
+                        &format!("ошибка конфигурации Tor: {err}"),
+                        None,
+                        Some(false),
+                    );
                 }
                 return;
             }
@@ -427,7 +473,7 @@ fn run_core(
         tokio::pin!(bootstrap);
         let mut ticker = tokio::time::interval(BOOTSTRAP_TICK);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let deadline = tokio::time::sleep(BOOTSTRAP_TIMEOUT);
+        let deadline = tokio::time::sleep(bootstrap_timeout);
         tokio::pin!(deadline);
         let mut last_message = String::new();
         loop {
@@ -481,7 +527,7 @@ fn run_core(
                             "error",
                             &format!(
                                 "Tor не подключился за {} с: {detail}",
-                                BOOTSTRAP_TIMEOUT.as_secs()
+                                bootstrap_timeout.as_secs()
                             ),
                             None,
                             Some(false),
@@ -569,10 +615,63 @@ fn run_core(
     }
 }
 
-fn build_tor_config(state_dir: &str, cache_dir: &str) -> Result<TorClientConfig, String> {
-    TorClientConfigBuilder::from_directories(state_dir, cache_dir)
+fn build_tor_config(
+    state_dir: &str,
+    cache_dir: &str,
+    bridge_lines: &str,
+    pt_path: &str,
+) -> Result<TorClientConfig, String> {
+    let mut builder = TorClientConfigBuilder::from_directories(state_dir, cache_dir);
+    let mut bridges: Vec<BridgeConfigBuilder> = Vec::new();
+    let mut transports: BTreeSet<String> = BTreeSet::new();
+    for (index, raw) in bridge_lines.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let parsed: BridgeConfigBuilder = line
+            .parse()
+            .map_err(|err| format!("строка моста {}: {err}", index + 1))?;
+        if let Some(transport) = parsed.get_transport() {
+            let transport = transport.trim();
+            if !transport.is_empty()
+                && transport != "-"
+                && !transport.eq_ignore_ascii_case("bridge")
+            {
+                transports.insert(transport.to_ascii_lowercase());
+            }
+        }
+        bridges.push(parsed);
+    }
+    if !transports.is_empty() {
+        if pt_path.trim().is_empty() {
+            return Err("для PT-мостов не найден бинарник liblyrebird.so".to_owned());
+        }
+        let path_str = pt_path.trim();
+        let path = PathBuf::from(path_str);
+        if !path.is_file() {
+            return Err(format!("PT-бинарник не найден: {}", path.display()));
+        }
+        let protocols = transports
+            .iter()
+            .map(|name| {
+                name.parse::<PtTransportName>()
+                    .map_err(|err| format!("неизвестный плагин '{name}': {err}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut transport = TransportConfigBuilder::default();
+        transport
+            .protocols(protocols)
+            .path(CfgPath::new(path_str.to_owned()))
+            .run_on_startup(true);
+        builder.bridges().transports().push(transport);
+    }
+    for bridge in bridges {
+        builder.bridges().bridges().push(bridge);
+    }
+    builder
         .build()
-        .map_err(|err| err.to_string())
+        .map_err(|err| format!("конфигурация Tor: {err}"))
 }
 
 async fn bind_socks(requested: u16) -> io::Result<TcpListener> {

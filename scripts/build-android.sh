@@ -15,9 +15,14 @@ if [ -z "$ANDROID_NDK_HOME" ]; then echo "ANDROID_NDK_HOME is required" >&2; exi
 export ANDROID_NDK_HOME
 
 args=()
+PT_ROOT="${SAYA_LYREBIRD_DIR:-$ROOT/third_party/lyrebird/android}"
 IFS=',' read -ra parts <<< "$ABIS"
 for abi in "${parts[@]}"; do
-  [ -n "$abi" ] && args+=(-t "$abi")
+  if [ -n "$abi" ]; then
+    args+=(-t "$abi")
+    mkdir -p "$JNI/$abi"
+    cp "$PT_ROOT/$abi/liblyrebird.so" "$JNI/$abi/liblyrebird.so"
+  fi
 done
 mkdir -p "$JNI"
 cd "$ROOT"

@@ -33,8 +33,19 @@ Saya Client распространяется по MIT. Ниже — компон
   `ring`/`rustls`/`webpki` — ISC/MIT/Apache-2.0/BSD-style (см. `Cargo.lock`).
 - Поставка: статически слинкован в `libsaya_mobile.so` внутри Android APK
   (`dist/android/saya-client-android-debug.apk`); исходники — crates.io / Tor Project GitLab.
-- Ограничение M8: используется только прямой Tor; плагины транспортов (`lyrebird`, obfs4/snowflake/webtunnel)
-  в APK не входят. Saya Client не является официальным продуктом Tor Project.
+- В APK также входит PT-плагин `lyrebird` (см. ниже), запускаемый Arti через `pt-client`. Saya Client не является
+  официальным продуктом Tor Project.
+
+## lyrebird (PT-плагин для Android, M8)
+
+- Правообладатель: The Tor Project, Inc., Yawning Angel и участники проекта lyrebird.
+- Лицензии: BSD-3-Clause (основной код) и GNU GPL-3.0 (отдельные файлы, включая `x25519ell2` и транспорт
+  snowflake); тексты — `third_party/lyrebird/LICENSE` и `LICENSE-GPL3.txt`.
+- Поставка: собран из исходников `lyrebird` 0.8.1 (GitLab Tor Project, `pluggable-transports/lyrebird`) под
+  Android `arm64-v8a`/`x86_64` (Go + Android NDK r27c) и упакован как `lib/<abi>/liblyrebird.so` в
+  `dist/android/saya-client-android-debug.apk`; исходники и рецепт сборки доступны по указанному URL.
+- Назначение: managed pluggable transport (`obfs4`, `snowflake`, `webtunnel`, `meeklite` и др.) для обхода
+  блокировок Tor; запускается как отдельный процесс из `nativeLibraryDir` приложения.
 
 ## Android-компоненты (M8)
 
@@ -49,7 +60,9 @@ Saya Client распространяется по MIT. Ниже — компон
 Политика: MIT, Apache-2.0, BSD-2/3-Clause, ISC, Zlib, MPL-2.0 (с сохранением исходников MPL-файлов),
 Unicode-3.0 (crate `unicode-ident`), CC0-1.0 (публичное достояние; crate `notify` в зависимостях Arti) и
 CDLA-Permissive-2.0 (корневой сертификат в `webpki-roots`; данные, не код).
-GPL/LGPL — только после отдельного решения, зафиксированного в `docs/PLAN.md` и `docs/SECURITY.md`.
+GPL/LGPL для Rust-зависимостей — только после отдельного решения, зафиксированного в `docs/PLAN.md` и
+`docs/SECURITY.md`. Исключение: внешний PT-бинарник `lyrebird` (BSD-3-Clause/GPL-3.0) поставляется отдельным
+исполняемым файлом и не линкуется с MIT-кодом Saya; см. раздел «lyrebird» выше.
 
 Используемые и планируемые компоненты (лицензии проверяются перед добавлением в `Cargo.toml`):
 

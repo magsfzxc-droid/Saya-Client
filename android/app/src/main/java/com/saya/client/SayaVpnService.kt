@@ -15,6 +15,7 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import java.io.File
 
 class SayaVpnService : VpnService() {
     companion object {
@@ -30,6 +31,17 @@ class SayaVpnService : VpnService() {
         const val SOCKS_PORT = 9150
         const val PREFS = "saya"
         const val KEY_LAST_ERROR = "last_error"
+        const val KEY_USE_BRIDGES = "use_bridges"
+        const val KEY_BRIDGE_LINES = "bridge_lines"
+        const val DEFAULT_BRIDGE_LINES =
+            "Bridge snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 " +
+                "fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 " +
+                "url=https://snowflake-broker.torproject.net.global.prod.fastly.net/ " +
+                "front=cdn.sstatic.net " +
+                "ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478," +
+                "stun:stun.dus.net:3478,stun:stun.epygi.com:3478,stun:stun.sonetel.com:3478," +
+                "stun:stun.uls.co.za:3478,stun:stun.voipgate.com:3478,stun:stun.voys.nl:3478 " +
+                "utls-imitate=hellorandomizedalpn"
 
         @Volatile
         var running: Boolean = false
@@ -129,6 +141,19 @@ class SayaVpnService : VpnService() {
         stopNativeAndVpn()
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         prefs.edit().putString(KEY_LAST_ERROR, "").apply()
+        val useBridges = prefs.getBoolean(KEY_USE_BRIDGES, false)
+        val bridgeLines = if (useBridges) {
+            (prefs.getString(KEY_BRIDGE_LINES, DEFAULT_BRIDGE_LINES) ?: DEFAULT_BRIDGE_LINES).trim()
+        } else {
+            ""
+        }
+        if (useBridges && bridgeLines.isEmpty()) {
+            failStart("Укажите хотя бы одну строку моста (Bridge ...)")
+            return
+        }
+        val ptPath = File(applicationInfo.nativeLibraryDir, "liblyrebird.so").let {
+            if (it.isFile) it.absolutePath else ""
+        }
 
         val builder = Builder()
             .setSession("Saya Client")
@@ -182,7 +207,7 @@ class SayaVpnService : VpnService() {
         val stateDir = "${filesDir.absolutePath}/arti-state"
         val cacheDir = "${cacheDir.absolutePath}/arti-cache"
         val rc = try {
-            MobileCore.nativeStart(fd, stateDir, cacheDir, SOCKS_PORT)
+            MobileCore.nativeStart(fd, stateDir, cacheDir, SOCKS_PORT, bridgeLines, ptPath)
         } catch (t: Throwable) {
             -100
         }

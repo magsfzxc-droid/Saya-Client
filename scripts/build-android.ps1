@@ -13,6 +13,7 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $android = Join-Path $root "android"
 $jniLibs = Join-Path $android "app\src\main\jniLibs"
+$ptRoot = if ($env:SAYA_LYREBIRD_DIR) { $env:SAYA_LYREBIRD_DIR } else { Join-Path $root "third_party\lyrebird\android" }
 
 if (-not $env:ANDROID_HOME) { throw "ANDROID_HOME is not set" }
 $ndkHome = if ($env:ANDROID_NDK_HOME) { $env:ANDROID_NDK_HOME } elseif ($env:NDK_HOME) { $env:NDK_HOME } else { $null }
@@ -56,6 +57,12 @@ try {
         $toDir = Join-Path $jniLibs $abi
         New-Item -ItemType Directory -Force -Path $toDir | Out-Null
         Copy-Item $from (Join-Path $toDir "libsaya_mobile.so") -Force
+        # Pluggable-transport binary (obfs4/snowflake/webtunnel) launched by Arti.
+        $ptFrom = Join-Path $ptRoot "$abi\liblyrebird.so"
+        if (-not (Test-Path $ptFrom)) {
+            throw "PT binary not found: $ptFrom (set SAYA_LYREBIRD_DIR or populate third_party\lyrebird\android)"
+        }
+        Copy-Item $ptFrom (Join-Path $toDir "liblyrebird.so") -Force
     }
 } finally {
     Pop-Location
