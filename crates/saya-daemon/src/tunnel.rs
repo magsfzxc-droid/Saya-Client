@@ -108,6 +108,7 @@ impl TunnelBackend for PlatformTunnel {
         let socks_port = Arc::new(AtomicU16::new(requested_port));
         let config = TunnelConfig {
             socks_port: requested_port,
+            socks_isolation: true,
             split_tunneling,
             ..TunnelConfig::default()
         };
@@ -166,6 +167,7 @@ impl TunnelBackend for PlatformTunnel {
         let socks_port = Arc::new(AtomicU16::new(requested_port));
         let config = TunnelConfig {
             socks_port: requested_port,
+            socks_isolation: true,
             split_tunneling,
             ..TunnelConfig::default()
         };

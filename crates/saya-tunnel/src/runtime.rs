@@ -41,7 +41,7 @@ use crate::fakeip::{FakeIpTable, DEFAULT_FAKE_IP_TTL};
 use crate::flow::{FlowKey, FlowLimits, FlowState, FlowTable, Proto};
 use crate::packet::{parse_ipv4, Ipv4Header, PROTO_TCP, PROTO_UDP, TCP_HEADER_LEN};
 use crate::policy::{FlowProcess, PolicyEngine};
-use crate::relay::{open_host_tunnel, resolve_target};
+use crate::relay::{open_host_tunnel_isolated, resolve_target};
 use crate::udp::{handle_udp, UdpAction, DNS_PORT, TUN_LOCAL_ADDRESS};
 use crate::TUN_MTU;
 
@@ -66,6 +66,11 @@ pub const DEFAULT_READ_TIMEOUT: Duration = Duration::from_millis(5);
 pub struct TunnelConfig {
     /// Local Tor SOCKS5 port used for upstream `CONNECT`.
     pub socks_port: u16,
+    /// Rotate per-flow SOCKS5 credentials so Tor (`IsolateSOCKSAuth`) can
+    /// spread parallel flows across several circuits. The local SOCKS proxy
+    /// must support RFC 1929 authentication (Tor does; Arti's Android bridge
+    /// does not, so it leaves this disabled).
+    pub socks_isolation: bool,
     /// TTL (seconds) advertised for fake-IP DNS answers.
     pub fake_ip_ttl: u32,
     /// Timeout for the SOCKS5 handshake and TCP connect to Tor.
@@ -93,6 +98,7 @@ impl Default for TunnelConfig {
     fn default() -> Self {
         Self {
             socks_port: 9150,
+            socks_isolation: false,
             fake_ip_ttl: DEFAULT_FAKE_IP_TTL as u32,
             connect_timeout: Duration::from_secs(15),
             idle_timeout: Duration::from_secs(120),
@@ -691,12 +697,19 @@ impl TunnelEngine {
                 let port = conn.dst_port;
                 let timeout = self.config.connect_timeout;
                 let socks_port = self.config.socks_port;
+                let socks_isolation = self.config.socks_isolation;
                 let action = conn.action;
                 let _ = std::thread::Builder::new()
                     .name("saya-tun-connect".to_owned())
                     .spawn(move || {
                         let result = match action {
-                            RuleAction::Tor => open_host_tunnel(socks_port, &host, port, timeout),
+                            RuleAction::Tor => open_host_tunnel_isolated(
+                                socks_port,
+                                &host,
+                                port,
+                                timeout,
+                                socks_isolation,
+                            ),
                             RuleAction::Direct => open_direct_tunnel(&host, port, timeout),
                         };
                         let _ = tx.send(result);

@@ -7,10 +7,27 @@
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, TcpStream};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
 use crate::fakeip::FakeIpTable;
+
+/// Number of SOCKS5 isolation groups used for parallel Tor circuits.
+const TOR_ISOLATION_GROUPS: u64 = 4;
+static TOR_ISOLATION_NEXT: AtomicU64 = AtomicU64::new(0);
+
+fn next_isolation_credentials() -> (&'static str, &'static str) {
+    const CREDENTIALS: [(&str, &str); TOR_ISOLATION_GROUPS as usize] = [
+        ("saya-0", "saya"),
+        ("saya-1", "saya"),
+        ("saya-2", "saya"),
+        ("saya-3", "saya"),
+    ];
+    let index =
+        (TOR_ISOLATION_NEXT.fetch_add(1, Ordering::Relaxed) % TOR_ISOLATION_GROUPS) as usize;
+    CREDENTIALS[index]
+}
 
 /// Default idle timeout for a relayed connection.
 pub const DEFAULT_RELAY_IDLE: Duration = Duration::from_secs(120);
@@ -51,7 +68,21 @@ pub fn open_host_tunnel(
     dest_port: u16,
     timeout: Duration,
 ) -> io::Result<TcpStream> {
-    saya_net::socks5_connect("127.0.0.1", proxy_port, dest_host, dest_port, timeout)
+    open_host_tunnel_isolated(proxy_port, dest_host, dest_port, timeout, false)
+}
+
+/// Like [`open_host_tunnel`], but when `isolated` is set rotates SOCKS5
+/// credentials across a few groups so Tor (`IsolateSOCKSAuth`) spreads new
+/// flows over several circuits instead of one shared circuit.
+pub fn open_host_tunnel_isolated(
+    proxy_port: u16,
+    dest_host: &str,
+    dest_port: u16,
+    timeout: Duration,
+    isolated: bool,
+) -> io::Result<TcpStream> {
+    let auth = isolated.then(next_isolation_credentials);
+    saya_net::socks5_connect_with_auth("127.0.0.1", proxy_port, dest_host, dest_port, timeout, auth)
         .map_err(|err| io::Error::other(err.to_string()))
 }
 

@@ -70,18 +70,66 @@ pub fn socks5_connect(
     dest_port: u16,
     timeout: Duration,
 ) -> Result<TcpStream, NetError> {
+    socks5_connect_with_auth(proxy_host, proxy_port, dest_host, dest_port, timeout, None)
+}
+
+/// Like [`socks5_connect`], optionally authenticating with SOCKS5
+/// username/password (RFC 1929).
+///
+/// Tor accepts any credentials when `IsolateSOCKSAuth` is enabled and uses
+/// them to place streams on separate circuits. Sending a username/password
+/// therefore gives the caller circuit isolation without extra Tor processes.
+pub fn socks5_connect_with_auth(
+    proxy_host: &str,
+    proxy_port: u16,
+    dest_host: &str,
+    dest_port: u16,
+    timeout: Duration,
+    auth: Option<(&str, &str)>,
+) -> Result<TcpStream, NetError> {
     let mut stream = connect_tcp(proxy_host, proxy_port, timeout)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
 
-    // Greeting: version 5, one method, no authentication.
-    stream.write_all(&[5, 1, 0])?;
-    let greeting = recv_exact(&mut stream, 2)?;
-    if greeting != [5, 0] {
-        return Err(NetError::Socks(format!(
-            "proxy rejected unauthenticated method (reply {:?})",
-            greeting
-        )));
+    // Greeting: version 5, one method. With credentials, offer only
+    // username/password so Tor cannot silently fall back to a shared circuit.
+    if let Some((user, pass)) = auth {
+        if user.is_empty() || user.len() > 255 || pass.len() > 255 {
+            return Err(NetError::Socks(
+                "invalid SOCKS5 username/password length".into(),
+            ));
+        }
+        stream.write_all(&[5, 1, 2])?;
+        let greeting = recv_exact(&mut stream, 2)?;
+        if greeting != [5, 2] {
+            return Err(NetError::Socks(format!(
+                "proxy rejected username/password method (reply {:?})",
+                greeting
+            )));
+        }
+        let mut auth_req = Vec::with_capacity(3 + user.len() + pass.len());
+        auth_req.push(1);
+        auth_req.push(user.len() as u8);
+        auth_req.extend_from_slice(user.as_bytes());
+        auth_req.push(pass.len() as u8);
+        auth_req.extend_from_slice(pass.as_bytes());
+        stream.write_all(&auth_req)?;
+        let auth_reply = recv_exact(&mut stream, 2)?;
+        if auth_reply != [1, 0] {
+            return Err(NetError::Socks(format!(
+                "SOCKS5 authentication failed (reply {:?})",
+                auth_reply
+            )));
+        }
+    } else {
+        stream.write_all(&[5, 1, 0])?;
+        let greeting = recv_exact(&mut stream, 2)?;
+        if greeting != [5, 0] {
+            return Err(NetError::Socks(format!(
+                "proxy rejected unauthenticated method (reply {:?})",
+                greeting
+            )));
+        }
     }
 
     // CONNECT request.
@@ -189,6 +237,44 @@ mod tests {
         let mut data = [0u8; 5];
         client.read_exact(&mut data).unwrap();
         assert_eq!(&data, b"hello");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn socks5_connect_with_auth_negotiates_credentials() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut greet = [0u8; 3];
+            sock.read_exact(&mut greet).unwrap();
+            assert_eq!(greet, [5, 1, 2]);
+            sock.write_all(&[5, 2]).unwrap();
+            let mut auth = [0u8; 5];
+            sock.read_exact(&mut auth).unwrap();
+            assert_eq!(auth, [1, 1, b'u', 1, b'p']);
+            sock.write_all(&[1, 0]).unwrap();
+            let mut head = [0u8; 4];
+            sock.read_exact(&mut head).unwrap();
+            assert_eq!(&head[..4], &[5, 1, 0, 1]);
+            let mut tail = [0u8; 6];
+            sock.read_exact(&mut tail).unwrap();
+            sock.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80]).unwrap();
+            sock.write_all(b"ok").unwrap();
+        });
+
+        let mut client = socks5_connect_with_auth(
+            "127.0.0.1",
+            port,
+            "1.2.3.4",
+            80,
+            Duration::from_secs(2),
+            Some(("u", "p")),
+        )
+        .unwrap();
+        let mut data = [0u8; 2];
+        client.read_exact(&mut data).unwrap();
+        assert_eq!(&data, b"ok");
         handle.join().unwrap();
     }
 

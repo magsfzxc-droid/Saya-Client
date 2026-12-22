@@ -23,4 +23,4 @@ pub use moat::{moat_fetch_bridges, parse_moat_settings, MOAT_BUILTIN_URL, MOAT_S
 pub use ports::{
     allocate_ports, find_free_port, local_port_is_open, port_is_free, port_is_open, TorPorts,
 };
-pub use socks::{parse_connect_reply, socks5_connect};
+pub use socks::{parse_connect_reply, socks5_connect, socks5_connect_with_auth};

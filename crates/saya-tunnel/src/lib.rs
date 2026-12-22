@@ -33,7 +33,10 @@ pub use packet::{
 pub use policy::{
     file_name_from_path, normalize_path, FlowProcess, PolicyDecision, PolicyEngine, RuleMatch,
 };
-pub use relay::{open_host_tunnel, open_tunnel, relay_tcp, resolve_target, DEFAULT_RELAY_IDLE};
+pub use relay::{
+    open_host_tunnel, open_host_tunnel_isolated, open_tunnel, relay_tcp, resolve_target,
+    DEFAULT_RELAY_IDLE,
+};
 pub use runtime::{
     open_direct_tunnel, run_tunnel, run_tunnel_with_options, run_tunnel_with_port, FlowOwnerLookup,
     PlatformOwnerLookup, RuleEventSink, RuleMatchEvent, TunnelConfig, TunnelEngine, TunnelStats,
